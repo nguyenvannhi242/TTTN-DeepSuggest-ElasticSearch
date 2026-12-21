@@ -1,6 +1,7 @@
 /**
  * DeepSuggest Frontend Application
  * Supports Hybrid Search (BM25 + kNN RRF), Compare Mode (Keyword vs Semantic),
+ * Brand Faceted Filtering, Sort Selection, Live Autocomplete Suggestions,
  * NLP Query Parser filter chips, interactive price filtering, MMR recommendation
  * explainability, click deduplication, health status, and strict XSS protection.
  */
@@ -17,6 +18,16 @@ const DEFAULT_FUSION = 'rrf';
 const DEFAULT_ALPHA = '0.55';
 const DEFAULT_RERANK = 'false';
 const CLIENT_ID_STORAGE_KEY = 'deepsuggest_client_id';
+const SUGGEST_DEBOUNCE_MS = 200;
+const SUGGEST_MIN_LENGTH = 2;
+const SUGGEST_SIZE = 8;
+
+const SORT_LABELS = {
+    relevance: 'Liên quan nhất',
+    price_asc: 'Giá tăng dần',
+    price_desc: 'Giá giảm dần',
+    popular: 'Phổ biến nhất',
+};
 
 // Safe inline SVG placeholder (avoids 404 requests for missing placeholder.png)
 const PLACEHOLDER_IMAGE =
@@ -162,11 +173,18 @@ let currentSearchMode = 'hybrid'; // 'hybrid' | 'compare'
 let currentProductPage = 1;
 let currentCategoryPage = 1;
 let activeCategoryBrowse = '';
+let activeBrandBrowse = '';
 let isLoadingAllProducts = false;
 let isLoadingCategory = false;
 let searchRequestCounter = 0;
 let modalRequestCounter = 0;
+let brandRequestCounter = 0;
+let suggestRequestCounter = 0;
+let suggestDebounceTimer = null;
+let currentSuggestions = [];
+let activeSuggestIndex = -1;
 let allCategories = [];
+let allBrands = [];
 
 let currentPriceFilter = {
     min: null,
@@ -293,6 +311,14 @@ function createProductCardHTML(rawItem, variant = 'default') {
     const safeDocId = escapeHtml(docId);
     const safeName = escapeHtml(product.name || 'Không rõ tên');
     const safeCategory = escapeHtml(product.category || 'Khác');
+    const rawBrand = typeof product.brand === 'string' ? product.brand.trim() : '';
+    const brandBadgeHTML = rawBrand
+        ? `<span class="brand" title="Hãng sản xuất: ${escapeHtml(rawBrand)}">${escapeHtml(rawBrand)}</span>`
+        : '';
+    const hasPositivePrice = typeof product.price === 'number' && Number.isFinite(product.price) && product.price > 0;
+    const priceSuspectHTML = product.price_suspect === true && hasPositivePrice
+        ? `<span class="price-suspect-tag" title="Giá thu thập có thể chỉ mang tính tham khảo">Giá tham khảo</span>`
+        : '';
     const safeImgSrc = escapeHtml(sanitizeUrl(product.image_url));
     const ratingCount = Number.isFinite(product.rating_count) ? Math.max(0, Math.floor(product.rating_count)) : 0;
 
@@ -346,11 +372,17 @@ function createProductCardHTML(rawItem, variant = 'default') {
             ${scoreBadgeHTML}
             <div class="card-content">
                 <h4>${safeName}</h4>
-                <span class="category">${safeCategory}</span>
+                <div class="card-badges">
+                    <span class="category">${safeCategory}</span>
+                    ${brandBadgeHTML}
+                </div>
                 ${explainHTML}
                 ${createPopularityHTML(ratingCount, true)}
                 <div class="card-footer">
-                    <span class="price">${escapeHtml(formatPrice(product.price))}</span>
+                    <div class="price-wrap">
+                        <span class="price">${escapeHtml(formatPrice(product.price))}</span>
+                        ${priceSuspectHTML}
+                    </div>
                     <button type="button" class="btn-detail" aria-label="Xem chi tiết ${safeName}">Chi tiết</button>
                 </div>
             </div>
@@ -492,6 +524,206 @@ function populateCategoryDropdown() {
     }
 }
 
+async function fetchBrands(category = '') {
+    const reqId = ++brandRequestCounter;
+    const previousValue = els.brandSelect.value;
+    try {
+        const params = new URLSearchParams();
+        if (category) params.append('category', category);
+        const queryStr = params.toString();
+        const url = queryStr ? `${API_URL}/brands?${queryStr}` : `${API_URL}/brands`;
+        const response = await fetch(url);
+        if (reqId !== brandRequestCounter) return false;
+        if (!response.ok) {
+            console.warn(`Lỗi ${response.status} khi tải danh sách hãng.`);
+            allBrands = [];
+        } else {
+            const data = await response.json();
+            if (reqId !== brandRequestCounter) return false;
+            allBrands = Array.isArray(data)
+                ? data.map((b) => String(b).trim()).filter((b) => b.length > 0)
+                : [];
+        }
+        populateBrandDropdown(previousValue);
+        return true;
+    } catch (error) {
+        if (reqId !== brandRequestCounter) return false;
+        console.error('Lỗi mạng khi tải brands:', error);
+        return false;
+    }
+}
+
+function populateBrandDropdown(preferredValue = '') {
+    const selectedValue = preferredValue || els.brandSelect.value;
+    els.brandSelect.innerHTML = '<option value="">-- Tất cả hãng --</option>';
+    allBrands.forEach((brand) => {
+        const option = document.createElement('option');
+        option.value = brand;
+        option.textContent = brand; // safe textContent
+        els.brandSelect.appendChild(option);
+    });
+    if (selectedValue && allBrands.includes(selectedValue)) {
+        els.brandSelect.value = selectedValue;
+    } else {
+        els.brandSelect.value = '';
+    }
+}
+
+// === LIVE AUTOCOMPLETE SUGGESTIONS ===
+function closeSuggestDropdown() {
+    if (!els.suggestDropdown || !els.searchInput) return;
+    els.suggestDropdown.hidden = true;
+    els.suggestDropdown.innerHTML = '';
+    els.searchInput.setAttribute('aria-expanded', 'false');
+    els.searchInput.removeAttribute('aria-activedescendant');
+    currentSuggestions = [];
+    activeSuggestIndex = -1;
+}
+
+function updateActiveSuggestItem(nextIndex) {
+    const items = els.suggestDropdown.querySelectorAll('.suggest-item');
+    if (items.length === 0) {
+        activeSuggestIndex = -1;
+        els.searchInput.removeAttribute('aria-activedescendant');
+        return;
+    }
+
+    const total = items.length;
+    const normalizedIdx = ((nextIndex % total) + total) % total;
+    activeSuggestIndex = normalizedIdx;
+
+    items.forEach((item, idx) => {
+        const isActive = idx === normalizedIdx;
+        item.classList.toggle('is-active', isActive);
+        item.setAttribute('aria-selected', String(isActive));
+        if (isActive) {
+            els.searchInput.setAttribute('aria-activedescendant', item.id);
+            if (typeof item.scrollIntoView === 'function') {
+                item.scrollIntoView({ block: 'nearest' });
+            }
+        }
+    });
+}
+
+function renderSuggestDropdown(suggestions) {
+    currentSuggestions = Array.isArray(suggestions) ? suggestions : [];
+    activeSuggestIndex = -1;
+    els.searchInput.removeAttribute('aria-activedescendant');
+
+    if (currentSuggestions.length === 0) {
+        closeSuggestDropdown();
+        return;
+    }
+
+    const html = currentSuggestions
+        .map((item, idx) => {
+            const safeName = escapeHtml(item?.name || '');
+            const rawBrand = typeof item?.brand === 'string' ? item.brand.trim() : '';
+            const rawCat = typeof item?.category === 'string' ? item.category.trim() : '';
+            const metaParts = [];
+            if (rawBrand) {
+                metaParts.push(`<span class="suggest-meta-brand">${escapeHtml(rawBrand)}</span>`);
+            }
+            if (rawBrand && rawCat) {
+                metaParts.push('<span class="suggest-meta-sep">•</span>');
+            }
+            if (rawCat) {
+                metaParts.push(`<span class="suggest-meta-category">${escapeHtml(rawCat)}</span>`);
+            }
+            const metaHTML = metaParts.length > 0
+                ? `<div class="suggest-item-meta">${metaParts.join('')}</div>`
+                : '';
+            const priceText = escapeHtml(formatPrice(item?.price));
+
+            return `
+                <li
+                    id="suggest-option-${idx}"
+                    class="suggest-item"
+                    role="option"
+                    aria-selected="false"
+                    data-suggest-index="${idx}"
+                >
+                    <div class="suggest-item-main">
+                        <span class="suggest-item-name">${safeName}</span>
+                        ${metaHTML}
+                    </div>
+                    <span class="suggest-item-price">${priceText}</span>
+                </li>
+            `;
+        })
+        .join('');
+
+    els.suggestDropdown.innerHTML = html;
+    els.suggestDropdown.hidden = false;
+    els.searchInput.setAttribute('aria-expanded', 'true');
+}
+
+function selectSuggestion(index) {
+    const selected = currentSuggestions[index];
+    if (!selected || typeof selected.name !== 'string') {
+        closeSuggestDropdown();
+        return;
+    }
+    if (suggestDebounceTimer) {
+        clearTimeout(suggestDebounceTimer);
+        suggestDebounceTimer = null;
+    }
+    suggestRequestCounter++;
+    els.searchInput.value = selected.name;
+    closeSuggestDropdown();
+    showPriceValidationError('');
+    runCurrentSearchOrBrowse();
+}
+
+async function fetchSuggest(queryText) {
+    const reqId = ++suggestRequestCounter;
+    try {
+        const params = new URLSearchParams({
+            q: queryText,
+            size: String(SUGGEST_SIZE),
+        });
+        const category = els.categorySelect.value;
+        if (category) params.append('category', category);
+
+        const response = await fetch(`${API_URL}/suggest?${params.toString()}`);
+        if (reqId !== suggestRequestCounter) return;
+        if (!response.ok) {
+            closeSuggestDropdown();
+            return;
+        }
+        const data = await response.json();
+        if (reqId !== suggestRequestCounter) return;
+
+        // Ensure dropdown does not reopen if input has been cleared or shortened
+        if (els.searchInput.value.trim().length < SUGGEST_MIN_LENGTH) {
+            closeSuggestDropdown();
+            return;
+        }
+        const suggestions = Array.isArray(data?.suggestions) ? data.suggestions : [];
+        renderSuggestDropdown(suggestions);
+    } catch {
+        if (reqId !== suggestRequestCounter) return;
+        closeSuggestDropdown();
+    }
+}
+
+function scheduleSuggest(rawValue) {
+    if (suggestDebounceTimer) {
+        clearTimeout(suggestDebounceTimer);
+        suggestDebounceTimer = null;
+    }
+    const trimmed = String(rawValue || '').trim();
+    if (trimmed.length < SUGGEST_MIN_LENGTH) {
+        suggestRequestCounter++;
+        closeSuggestDropdown();
+        return;
+    }
+    suggestDebounceTimer = setTimeout(() => {
+        suggestDebounceTimer = null;
+        fetchSuggest(trimmed);
+    }, SUGGEST_DEBOUNCE_MS);
+}
+
 /**
  * Load paginated discovery products (all products).
  */
@@ -543,20 +775,34 @@ async function fetchAllProducts(page = 1) {
 }
 
 /**
- * Load paginated products for a specific category.
+ * Load paginated products for a specific category and/or brand.
  */
-async function fetchCategoryProducts(category, page = 1) {
+async function fetchCategoryProducts(category, page = 1, brand = '') {
     if (isLoadingCategory) return;
     isLoadingCategory = true;
-    activeCategoryBrowse = category;
+    activeCategoryBrowse = category || '';
+    activeBrandBrowse = brand || '';
+
+    const headingParts = [];
+    if (activeCategoryBrowse) headingParts.push(`Danh mục: ${activeCategoryBrowse}`);
+    if (activeBrandBrowse) headingParts.push(`Hãng: ${activeBrandBrowse}`);
+    const headingText = headingParts.length > 0 ? headingParts.join(' • ') : 'Sản phẩm theo bộ lọc';
 
     if (page === 1) {
         hideAllResultSections();
         els.categoryResultsSection.style.display = 'block';
-        els.categoryResultsTitle.innerHTML = `<i class="fas fa-folder-open"></i> Danh mục: ${escapeHtml(category)}`;
+        els.categoryResultsTitle.innerHTML = `<i class="fas fa-folder-open"></i> ${escapeHtml(headingText)}`;
         els.categoryResultsGrid.innerHTML = '<p class="message"><i class="fas fa-spinner fa-spin"></i> Đang tải sản phẩm...</p>';
         els.categoryMessage.textContent = '';
-        renderFilterChips([{ type: 'chip-category', icon: 'fa-folder-open', label: 'Danh mục', value: category }]);
+
+        const chips = [];
+        if (activeCategoryBrowse) {
+            chips.push({ type: 'chip-category', icon: 'fa-folder-open', label: 'Danh mục', value: activeCategoryBrowse });
+        }
+        if (activeBrandBrowse) {
+            chips.push({ type: 'chip-brand', icon: 'fa-building', label: 'Hãng', value: activeBrandBrowse });
+        }
+        renderFilterChips(chips);
     } else {
         els.loadMoreCategoryBtn.textContent = 'Đang tải...';
         els.loadMoreCategoryBtn.disabled = true;
@@ -566,26 +812,28 @@ async function fetchCategoryProducts(category, page = 1) {
         const params = new URLSearchParams({
             page: String(page),
             size: String(RESULTS_PER_PAGE),
-            category,
         });
+        if (activeCategoryBrowse) params.append('category', activeCategoryBrowse);
+        if (activeBrandBrowse) params.append('brand', activeBrandBrowse);
+
         const response = await fetch(`${API_URL}/products?${params.toString()}`);
-        if (!response.ok) throw await createApiError(response, 'Không tải được sản phẩm theo danh mục');
+        if (!response.ok) throw await createApiError(response, 'Không tải được sản phẩm theo bộ lọc');
 
         const result = await response.json();
         const items = Array.isArray(result.data) ? result.data : [];
         const total = Number.isFinite(result.total) ? result.total : items.length;
 
-        els.categoryResultsTitle.innerHTML = `<i class="fas fa-folder-open"></i> Danh mục: ${escapeHtml(category)} <span class="count-inline">(${escapeHtml(total)} sản phẩm)</span>`;
+        els.categoryResultsTitle.innerHTML = `<i class="fas fa-folder-open"></i> ${escapeHtml(headingText)} <span class="count-inline">(${escapeHtml(total)} sản phẩm)</span>`;
         displayProducts(items, els.categoryResultsGrid, els.categoryMessage, {
             append: page > 1,
             variant: 'default',
-            emptyMessage: `Không có sản phẩm nào trong danh mục "${category}".`,
+            emptyMessage: 'Không có sản phẩm nào phù hợp với bộ lọc đã chọn.',
         });
 
         currentCategoryPage = page;
         els.loadMoreCategoryBtn.style.display = page * RESULTS_PER_PAGE < total ? 'block' : 'none';
     } catch (error) {
-        console.error('Lỗi khi tải danh mục:', error);
+        console.error('Lỗi khi tải danh mục/hãng:', error);
         els.categoryResultsGrid.innerHTML = '';
         els.categoryMessage.textContent = `❌ ${error.message}`;
         els.categoryMessage.classList.add('error');
@@ -612,7 +860,7 @@ function appendPriceParams(params, priceMin, priceMax) {
 /**
  * Perform Hybrid Search (BM25 + kNN RRF).
  */
-async function executeHybridSearch(queryText, category, priceMin, priceMax, reqId) {
+async function executeHybridSearch(queryText, category, brand, sortBy, priceMin, priceMax, reqId) {
     hideAllResultSections();
     els.hybridResultsSection.style.display = 'block';
     els.hybridResultsGrid.innerHTML = '<p class="message"><i class="fas fa-spinner fa-spin"></i> Đang tìm kiếm hợp nhất (Hybrid RRF)...</p>';
@@ -624,14 +872,17 @@ async function executeHybridSearch(queryText, category, priceMin, priceMax, reqI
     els.hybridResultsTitle.innerHTML = `<i class="fas fa-layer-group"></i> Kết quả Hybrid cho ${escapeHtml(headingQuery)}`;
 
     try {
+        const effectiveSort = sortBy || 'relevance';
         const params = new URLSearchParams({
             query: queryText,
             size: String(RESULTS_PER_PAGE),
             fusion: DEFAULT_FUSION,
             alpha: DEFAULT_ALPHA,
             rerank: DEFAULT_RERANK,
+            sort_by: effectiveSort,
         });
         if (category) params.append('category', category);
+        if (brand) params.append('brand', brand);
         appendPriceParams(params, priceMin, priceMax);
 
         const response = await fetch(`${API_URL}/search-hybrid?${params.toString()}`);
@@ -647,6 +898,8 @@ async function executeHybridSearch(queryText, category, priceMin, priceMax, reqI
             ? data.latency_ms
             : null;
         const parsed = data.parsed_filters && typeof data.parsed_filters === 'object' ? data.parsed_filters : null;
+        const activeBrand = brand || (typeof data.brand === 'string' ? data.brand : '');
+        const activeSort = typeof data.sort_by === 'string' ? data.sort_by : effectiveSort;
 
         // Build NLP & filter chips
         const chips = [];
@@ -700,6 +953,24 @@ async function executeHybridSearch(queryText, category, priceMin, priceMax, reqI
             });
         }
 
+        if (activeBrand) {
+            chips.push({
+                type: 'chip-brand',
+                icon: 'fa-building',
+                label: 'Hãng',
+                value: activeBrand,
+            });
+        }
+
+        if (activeSort && activeSort !== 'relevance') {
+            chips.push({
+                type: 'chip-sort',
+                icon: 'fa-arrow-down-wide-short',
+                label: 'Sắp xếp',
+                value: SORT_LABELS[activeSort] || activeSort,
+            });
+        }
+
         const fusionLabel = String(data.fusion_method || DEFAULT_FUSION).toUpperCase();
         chips.push({
             type: 'chip-fusion',
@@ -735,7 +1006,7 @@ async function executeHybridSearch(queryText, category, priceMin, priceMax, reqI
 /**
  * Perform Compare Mode search: Keyword (BM25) vs Semantic (kNN) side-by-side.
  */
-async function executeCompareSearch(queryText, category, priceMin, priceMax, reqId) {
+async function executeCompareSearch(queryText, category, brand, priceMin, priceMax, reqId) {
     hideAllResultSections();
     els.compareResultsSection.style.display = 'block';
 
@@ -756,6 +1027,9 @@ async function executeCompareSearch(queryText, category, priceMin, priceMax, req
     if (category) {
         chips.push({ type: 'chip-category', icon: 'fa-folder-open', label: 'Danh mục', value: category });
     }
+    if (brand) {
+        chips.push({ type: 'chip-brand', icon: 'fa-building', label: 'Hãng', value: brand });
+    }
     renderFilterChips(chips);
 
     els.keywordResultsTitle.innerHTML = `<i class="fas fa-key"></i> Từ khóa (BM25)`;
@@ -775,6 +1049,7 @@ async function executeCompareSearch(queryText, category, priceMin, priceMax, req
                 size: String(RESULTS_PER_PAGE),
             });
             if (category) params.append('category', category);
+            if (brand) params.append('brand', brand);
             appendPriceParams(params, priceMin, priceMax);
 
             const response = await fetch(`${API_URL}/search-keyword?${params.toString()}`);
@@ -802,6 +1077,7 @@ async function executeCompareSearch(queryText, category, priceMin, priceMax, req
         try {
             const params = new URLSearchParams({ query: queryText });
             if (category) params.append('category', category);
+            if (brand) params.append('brand', brand);
             appendPriceParams(params, priceMin, priceMax);
 
             const response = await fetch(`${API_URL}/search-semantic-suggestions?${params.toString()}`);
@@ -838,22 +1114,33 @@ function hasActivePriceFilter() {
 function runCurrentSearchOrBrowse() {
     const query = els.searchInput.value.trim();
     const category = els.categorySelect.value;
+    const brand = els.brandSelect.value;
+    const sortBy = els.sortSelect ? els.sortSelect.value || 'relevance' : 'relevance';
     const priceActive = hasActivePriceFilter();
     const reqId = ++searchRequestCounter;
 
-    if (query || priceActive) {
-        if (currentSearchMode === 'compare') {
-            executeCompareSearch(query, category, currentPriceFilter.min, currentPriceFilter.max, reqId);
-        } else {
-            executeHybridSearch(query, category, currentPriceFilter.min, currentPriceFilter.max, reqId);
-        }
-    } else if (category) {
+    if (currentSearchMode === 'hybrid' && (query || priceActive || sortBy !== 'relevance')) {
+        executeHybridSearch(query, category, brand, sortBy, currentPriceFilter.min, currentPriceFilter.max, reqId);
+    } else if (currentSearchMode === 'compare' && (query || priceActive)) {
+        executeCompareSearch(query, category, brand, currentPriceFilter.min, currentPriceFilter.max, reqId);
+    } else if (category || brand) {
         currentCategoryPage = 1;
-        fetchCategoryProducts(category, 1);
+        fetchCategoryProducts(category, 1, brand);
     } else {
         currentProductPage = 1;
         fetchAllProducts(1);
     }
+}
+
+function syncSortControlState() {
+    const isHybrid = currentSearchMode === 'hybrid';
+    if (!els.sortSelect || !els.sortControl || !els.sortHint) return;
+    els.sortSelect.disabled = !isHybrid;
+    els.sortControl.classList.toggle('is-disabled', !isHybrid);
+    els.sortHint.hidden = isHybrid;
+    els.sortControl.title = isHybrid
+        ? 'Sắp xếp kết quả tìm kiếm Hybrid'
+        : 'Chức năng sắp xếp chỉ áp dụng ở chế độ Tìm kiếm Hợp nhất (Hybrid RRF)';
 }
 
 // === MODAL DETAILS & RECOMMENDATIONS ===
@@ -887,6 +1174,14 @@ async function fetchProductDetailsAndRecommendations(docId) {
 
         const safeName = escapeHtml(product.name || 'Chi tiết sản phẩm');
         const safeCategory = escapeHtml(product.category || 'Khác');
+        const rawBrand = typeof product.brand === 'string' ? product.brand.trim() : '';
+        const modalBrandHTML = rawBrand
+            ? `<span class="modal-brand-badge"><i class="fas fa-building" aria-hidden="true"></i> ${escapeHtml(rawBrand)}</span>`
+            : '';
+        const hasPositivePrice = typeof product.price === 'number' && Number.isFinite(product.price) && product.price > 0;
+        const modalPriceSuspectHTML = product.price_suspect === true && hasPositivePrice
+            ? `<span class="price-suspect-tag" title="Giá thu thập có thể chỉ mang tính tham khảo">Giá tham khảo</span>`
+            : '';
         const safeImg = escapeHtml(sanitizeUrl(product.image_url));
         const ratingCount = Number.isFinite(product.rating_count) ? Math.max(0, Math.floor(product.rating_count)) : 0;
         const formattedDesc = formatDescription(product.description);
@@ -899,9 +1194,13 @@ async function fetchProductDetailsAndRecommendations(docId) {
             <h3>${safeName}</h3>
             <div class="modal-meta-row">
                 <span class="modal-category-badge"><i class="fas fa-tag" aria-hidden="true"></i> ${safeCategory}</span>
+                ${modalBrandHTML}
                 ${createPopularityHTML(ratingCount, false)}
             </div>
-            <div class="price">${escapeHtml(formatPrice(product.price))}</div>
+            <div class="modal-price-wrap">
+                <div class="price">${escapeHtml(formatPrice(product.price))}</div>
+                ${modalPriceSuspectHTML}
+            </div>
             <h4>Mô tả sản phẩm</h4>
             <p class="description">${formattedDesc}</p>
         `;
@@ -1077,8 +1376,14 @@ document.addEventListener('DOMContentLoaded', () => {
         healthIndicator: document.getElementById('health-indicator'),
         homeLink: document.getElementById('home-link-app'),
         searchForm: document.getElementById('search-form'),
+        searchInputWrap: document.querySelector('.search-input-wrap'),
         searchInput: document.getElementById('search-input'),
+        suggestDropdown: document.getElementById('suggest-dropdown'),
         categorySelect: document.getElementById('category-select'),
+        brandSelect: document.getElementById('brand-select'),
+        sortControl: document.getElementById('sort-control'),
+        sortSelect: document.getElementById('sort-select'),
+        sortHint: document.getElementById('sort-hint'),
         priceMinInput: document.getElementById('price-min-input'),
         priceMaxInput: document.getElementById('price-max-input'),
         applyCustomPriceBtn: document.getElementById('apply-custom-price'),
@@ -1163,16 +1468,33 @@ document.addEventListener('DOMContentLoaded', () => {
     // Home link resets all filters and reloads discovery list
     els.homeLink.addEventListener('click', (e) => {
         e.preventDefault();
+        if (suggestDebounceTimer) {
+            clearTimeout(suggestDebounceTimer);
+            suggestDebounceTimer = null;
+        }
+        suggestRequestCounter++;
+        closeSuggestDropdown();
         els.searchInput.value = '';
         els.categorySelect.value = '';
+        els.brandSelect.value = '';
+        els.sortSelect.value = 'relevance';
+        activeCategoryBrowse = '';
+        activeBrandBrowse = '';
         resetPriceFilterState();
         searchRequestCounter++;
+        fetchBrands('');
         fetchAllProducts(1);
     });
 
     // Search form submit
     els.searchForm.addEventListener('submit', (e) => {
         e.preventDefault();
+        if (suggestDebounceTimer) {
+            clearTimeout(suggestDebounceTimer);
+            suggestDebounceTimer = null;
+        }
+        suggestRequestCounter++;
+        closeSuggestDropdown();
         showPriceValidationError('');
         runCurrentSearchOrBrowse();
     });
@@ -1186,13 +1508,21 @@ document.addEventListener('DOMContentLoaded', () => {
         els.modeBtnHybrid.setAttribute('aria-pressed', String(isHybrid));
         els.modeBtnCompare.classList.toggle('active', !isHybrid);
         els.modeBtnCompare.setAttribute('aria-pressed', String(!isHybrid));
+        syncSortControlState();
 
-        if (els.searchInput.value.trim() || hasActivePriceFilter()) {
+        if (els.searchInput.value.trim() || hasActivePriceFilter() || els.sortSelect.value !== 'relevance') {
             runCurrentSearchOrBrowse();
         }
     };
     els.modeBtnHybrid.addEventListener('click', () => switchMode('hybrid'));
     els.modeBtnCompare.addEventListener('click', () => switchMode('compare'));
+
+    // Sort selector (Hybrid mode)
+    els.sortSelect.addEventListener('change', () => {
+        if (currentSearchMode === 'hybrid') {
+            runCurrentSearchOrBrowse();
+        }
+    });
 
     // Quick price preset buttons
     document.querySelectorAll('.price-btn[data-price-range]').forEach((btn) => {
@@ -1259,21 +1589,78 @@ document.addEventListener('DOMContentLoaded', () => {
         runCurrentSearchOrBrowse();
     });
 
-    // Category dropdown change
-    els.categorySelect.addEventListener('change', () => {
+    // Category dropdown change: refresh brand facets (preserving if still valid), then search/browse
+    els.categorySelect.addEventListener('change', async () => {
+        const category = els.categorySelect.value;
+        closeSuggestDropdown();
+        const myBrandReq = brandRequestCounter + 1;
+        await fetchBrands(category);
+        if (brandRequestCounter !== myBrandReq) return;
         runCurrentSearchOrBrowse();
     });
 
-    // Clear search box back to discovery/category when everything is empty
+    // Brand dropdown change
+    els.brandSelect.addEventListener('change', () => {
+        runCurrentSearchOrBrowse();
+    });
+
+    // Live autocomplete input + reset to discovery/browse when everything is empty
     els.searchInput.addEventListener('input', () => {
-        if (els.searchInput.value.trim() === '' && !hasActivePriceFilter()) {
+        const raw = els.searchInput.value;
+        scheduleSuggest(raw);
+        if (raw.trim() === '' && !hasActivePriceFilter() && (currentSearchMode !== 'hybrid' || els.sortSelect.value === 'relevance')) {
             const category = els.categorySelect.value;
-            if (category) {
-                fetchCategoryProducts(category, 1);
+            const brand = els.brandSelect.value;
+            if (category || brand) {
+                fetchCategoryProducts(category, 1, brand);
             } else {
                 searchRequestCounter++;
                 fetchAllProducts(1);
             }
+        }
+    });
+
+    // Autocomplete keyboard navigation
+    els.searchInput.addEventListener('keydown', (e) => {
+        const isDropdownOpen = !els.suggestDropdown.hidden && currentSuggestions.length > 0;
+        if (e.key === 'ArrowDown') {
+            if (!isDropdownOpen) return;
+            e.preventDefault();
+            updateActiveSuggestItem(activeSuggestIndex + 1);
+        } else if (e.key === 'ArrowUp') {
+            if (!isDropdownOpen) return;
+            e.preventDefault();
+            updateActiveSuggestItem(activeSuggestIndex <= 0 ? currentSuggestions.length - 1 : activeSuggestIndex - 1);
+        } else if (e.key === 'Enter') {
+            if (isDropdownOpen && activeSuggestIndex >= 0) {
+                e.preventDefault();
+                selectSuggestion(activeSuggestIndex);
+            } else {
+                closeSuggestDropdown();
+            }
+        } else if (e.key === 'Escape') {
+            if (!els.suggestDropdown.hidden) {
+                e.preventDefault();
+                closeSuggestDropdown();
+            }
+        }
+    });
+
+    // Autocomplete pointer selection (mousedown prevents blur/outside races)
+    els.suggestDropdown.addEventListener('mousedown', (e) => {
+        const item = e.target.closest('.suggest-item');
+        if (!item) return;
+        e.preventDefault();
+        const idx = parseInt(item.getAttribute('data-suggest-index'), 10);
+        if (Number.isInteger(idx) && idx >= 0) {
+            selectSuggestion(idx);
+        }
+    });
+
+    // Close autocomplete dropdown when clicking outside .search-input-wrap
+    document.addEventListener('click', (e) => {
+        if (els.searchInputWrap && !els.searchInputWrap.contains(e.target)) {
+            closeSuggestDropdown();
         }
     });
 
@@ -1284,8 +1671,8 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
     els.loadMoreCategoryBtn.addEventListener('click', () => {
-        if (!isLoadingCategory && activeCategoryBrowse) {
-            fetchCategoryProducts(activeCategoryBrowse, currentCategoryPage + 1);
+        if (!isLoadingCategory && (activeCategoryBrowse || activeBrandBrowse)) {
+            fetchCategoryProducts(activeCategoryBrowse, currentCategoryPage + 1, activeBrandBrowse);
         }
     });
 
@@ -1297,11 +1684,15 @@ document.addEventListener('DOMContentLoaded', () => {
     bindProductGridListeners(els.categoryResultsGrid);
     bindModalRecoListeners(els.modalRecoList);
 
+    // Sync sort control initial state
+    syncSortControlState();
+
     // Ensure client_id is initialized early
     getClientId();
 
     // Non-blocking startup fetches
     checkBackendHealth();
     fetchCategories();
+    fetchBrands('');
     fetchAllProducts(1);
 });
