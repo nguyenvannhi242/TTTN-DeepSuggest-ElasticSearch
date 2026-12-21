@@ -1,624 +1,231 @@
-# Logic Xử Lý Giá (Price Filtering Logic)
+# Logic Phân Tích & Lọc Giá Tự Nhiên (Price Filtering Logic — v2.0)
 
 ## 1. Tổng Quan
 
-Hệ thống có khả năng **tự động nhận diện** giá từ text tìm kiếm của user. Khi user gõ "laptop dưới 5 triệu" hoặc "điện thoại 10-15 triệu", hệ thống sẽ:
+Trong **DeepSuggest v2.0**, toàn bộ logic phân tích giá tự nhiên được tách riêng thành module thuần Python không phụ thuộc Elasticsearch tại [`backend/app/query_parser.py`](../backend/app/query_parser.py). Khi người dùng nhập câu truy vấn như `"laptop dưới 15 triệu"` hoặc `"tai nghe 500k đến 2tr"`, hệ thống thực hiện:
 
-1. Phân tích text tìm kiếm
-2. Trích xuất thông tin giá từ text
-3. Chuyển đổi text giá thành phạm vi số (min, max)
-4. Lọc sản phẩm theo giá số
+1. **Phân tích & bóc tách (`parse_query`)**: nhận diện mẫu giá theo 4 tầng ưu tiên và chuyển về khoảng số nguyên VND `(price_min, price_max)`.
+2. **Làm sạch truy vấn (`clean_query`)**: xóa cụm giá và các từ nối dư thừa (`giá`, `tầm giá`, `trong khoảng`, ...) để BM25 và mô hình Embedding không bị nhiễu bởi từ chỉ giá.
+3. **Hợp nhất với bộ lọc thủ công (`merge_price_bounds`)**: hỗ trợ ghi đè độc lập từng đầu mút (`price_min` hoặc `price_max`).
+4. **Áp dụng Native Pre-Filter trên Elasticsearch 8.11**: đưa trực tiếp điều kiện `range.price` vào `bool.filter` (cho BM25) và `knn.filter` (cho HNSW kNN) trong [`backend/app/es_client.py`](../backend/app/es_client.py).
 
----
-
-## 2. Các Mẫu Giá Được Hỗ Trợ
-
-| Mẫu Text | Giá Min | Giá Max | Ví Dụ |
-|---------|---------|---------|-------|
-| "dưới X triệu" | 0 | X triệu | "dưới 5 triệu" → 0 - 5,000,000 |
-| "X-Y triệu" | X triệu | Y triệu | "5-10 triệu" → 5,000,000 - 10,000,000 |
-| "X triệu trở lên" | X triệu | ∞ | "10 triệu trở lên" → 10,000,000 - ∞ |
-| "trên X triệu" | X triệu | ∞ | "trên 10 triệu" → 10,000,000 - ∞ |
-| "từ X triệu" | X triệu | ∞ | "từ 15 triệu" → 15,000,000 - ∞ |
+> **Nguyên tắc thiết kế quan trọng:** Cận trên không giới hạn luôn được biểu diễn là `None` (tuyệt đối không dùng `float('inf')`) để tương thích hoàn toàn với JSON serialization, Pydantic v2 (`int | None`) và mệnh đề `range` của Elasticsearch.
 
 ---
 
-## 3. Vị Trí Code Xử Lý Giá
-
-### 3.1 Backend - Hàm Trích Xuất Giá
-
-**File**: `backend/app/es_client.py`
-
-**Hàm**: `extract_price_range_from_query()`
+## 2. Cấu Trúc Dữ Liệu `ParsedQuery`
 
 ```python
-def extract_price_range_from_query(self, query_text):
-    """
-    Trích xuất phạm vi giá từ text tìm kiếm.
-    
-    Ví dụ đầu vào:
-    - "laptop dưới 5 triệu"
-    - "điện thoại 5-10 triệu"
-    - "máy tính bảng trên 10 triệu"
-    
-    Trả về: (min_price, max_price) hoặc None nếu không tìm thấy
-    """
-    
-    # Pattern 1: "X-Y triệu" (range như "5-10 triệu")
-    range_match = re.search(r'(\d+(?:[.,]\d+)?)\s*-\s*(\d+(?:[.,]\d+)?)\s*triệu', query_text)
-    if range_match:
-        min_val = float(range_match.group(1).replace(',', '.'))
-        max_val = float(range_match.group(2).replace(',', '.'))
-        return (int(min_val * 1_000_000), int(max_val * 1_000_000))
-    
-    # Pattern 2: "dưới X triệu" (under X million)
-    under_match = re.search(r'dưới\s+(\d+(?:[.,]\d+)?)\s*triệu', query_text)
-    if under_match:
-        max_val = float(under_match.group(1).replace(',', '.'))
-        return (0, int(max_val * 1_000_000))
-    
-    # Pattern 3: "trên X triệu", "X triệu trở lên", "từ X triệu" (above X million)
-    above_match = re.search(r'(?:trên|từ)\s+(\d+(?:[.,]\d+)?)\s*triệu|(\d+(?:[.,]\d+)?)\s*triệu\s+trở\s+lên', query_text)
-    if above_match:
-        min_val = float((above_match.group(1) or above_match.group(2)).replace(',', '.'))
-        return (int(min_val * 1_000_000), float('inf'))  # Infinity = không giới hạn trên
-    
-    return None
+@dataclass(frozen=True)
+class ParsedQuery:
+    original_query: str
+    clean_query: str
+    price_min: int | None
+    price_max: int | None
+    detected_price_text: str | None
 ```
+
+Khi API `GET /search-hybrid` phản hồi, thông tin này được trả về trong trường `parsed_filters` (`ParsedFilters` trong `backend/app/schemas.py`) để Frontend hiển thị thành các filter chip trực quan.
 
 ---
 
-## 4. Luồng Xử Lý Chi Tiết
+## 3. Đơn Vị Tiền Tệ & Phân Tích Số (`_parse_amount`)
 
-### 4.1 Flow Từ User Gõ Tìm Kiếm → Backend
+| Nhóm đơn vị | Các biến thể hỗ trợ (không phân biệt hoa/thường) | Hệ số nhân (VND) |
+|---|---|---:|
+| **Triệu** | `triệu`, `trieu`, `tr`, `củ`, `cu` | `1,000,000` |
+| **Nghìn** | `nghìn`, `nghin`, `ngàn`, `ngan`, `k` | `1,000` |
+| **Đồng** | `vnđ`, `vnd`, `đồng`, `dong`, `đ` | `1` |
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│ 1. USER GỎ TEXT TÌMKIẾM                                      │
-│    (Ví dụ: "laptop dưới 5 triệu")                            │
-└────────────────────┬────────────────────────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────────────────────────┐
-│ 2. FRONTEND GỬI HTTP REQUEST                                 │
-│    GET /search-keyword?query=laptop%20dưới%205%20triệu      │
-│    GET /search-semantic-suggestions?query=laptop%20...     │
-└────────────────────┬────────────────────────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────────────────────────┐
-│ 3. BACKEND NHẬN REQUEST (main.py)                           │
-│    keyword_search_endpoint()                                │
-│    semantic_suggestions_endpoint()                          │
-└────────────────────┬────────────────────────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────────────────────────┐
-│ 4. GỌI es_client FUNCTIONS (es_client.py)                  │
-│    - keyword_search()                                       │
-│    - semantic_search_suggestions()                          │
-└────────────────────┬────────────────────────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────────────────────────┐
-│ 5. TRÍCH XUẤT GIÁ TỪ QUERY                                  │
-│    extract_price_range_from_query("laptop dưới 5 triệu")   │
-│    ↓                                                        │
-│    Tìm match: "dưới 5 triệu"                               │
-│    ↓                                                        │
-│    Trả về: (0, 5_000_000)                                  │
-└────────────────────┬────────────────────────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────────────────────────┐
-│ 6. TÌM KIẾM ELASTICSEARCH                                   │
-│    - Tìm "laptop" trong name, description                   │
-│    - Áp dụng filter: price >= 0 AND price <= 5_000_000     │
-└────────────────────┬────────────────────────────────────────┘
-                     │
-                     ▼
-┌─────────────────────────────────────────────────────────────┐
-│ 7. TRẢN KẾT QUẢ                                             │
-│    - Chỉ trả về products có:                                │
-│      • Name/description chứa "laptop"                       │
-│      • Price trong phạm vi 0-5,000,000                      │
-└─────────────────────────────────────────────────────────────┘
+Regex khớp đơn vị được sắp xếp **từ dài đến ngắn** (`triệu|trieu|tr|...|vnđ|vnd|đồng|dong|đ`) để tránh khớp nhầm tiền tố ngắn (ví dụ: ưu tiên `vnđ` hơn `đ`, ưu tiên `triệu` hơn `tr`).
+
+### Xử lý số thập phân & dấu phân tách hàng nghìn
+
+- **Dấu phân tách hàng nghìn** (`^\d{1,3}(?:[.,]\d{3})+$`):
+  - Với đơn vị `đ/đồng/vnd/vnđ`: `"15.000.000đ"` → `15,000,000` VND; `"500,000 vnđ"` → `500,000` VND.
+  - Với đơn vị `k/nghìn/ngàn`: `"1.500k"` → `1,500 * 1,000 = 1,500,000` VND.
+- **Số thập phân đơn** (chỉ có 1 dấu `.` hoặc `,`):
+  - `"5,5 triệu"` → `5,500,000` VND.
+  - `"1.5tr"` → `1,500,000` VND.
+- **Số chứa cả `.` và `,`**: nếu sau dấu phân tách cuối cùng có `<= 2` chữ số thì xem đó là dấu thập phân; ngược lại xem cả hai là dấu hàng nghìn.
+
+---
+
+## 4. Bốn Tầng Ưu Tiên Nhận Diện (Precedence Tiers)
+
+`parse_query()` kiểm tra lần lượt từ mẫu cụ thể nhất đến tổng quát nhất và dừng ở tầng khớp đầu tiên:
+
+| Thứ tự | Tầng | Regex / Từ khóa tiêu biểu | Kết quả `(price_min, price_max)` | Ví dụ |
+|:---:|---|---|---|---|
+| **1** | **Range (Khoảng giá)** | `(từ/tu)? n1 [u1]? (- \| – \| — \| ~ \| đến \| den \| tới \| toi) n2 u2` | `(low, high)` (tự động hoán đổi nếu `low > high`; `u1` kế thừa `u2` nếu bỏ trống) | `"tai nghe 500k đến 2tr"` → `(500_000, 2_000_000)` / `"laptop 15-10 triệu"` → `(10_000_000, 15_000_000)` |
+| **2** | **Upper Bound (Cận trên)** | Tiền tố: `dưới`, `duoi`, `ít hơn`, `nhỏ hơn`, `thấp hơn`, `tối đa`, `không quá`, `ko quá`, `k quá`, `<=`, `<` · Hậu tố: `trở xuống`, `đổ xuống`, `đổ lại`, `quay đầu` | `(0, max_val)` | `"điện thoại dưới 15 triệu"` → `(0, 15_000_000)` / `"chuột 500k trở xuống"` → `(0, 500_000)` |
+| **3** | **Lower Bound (Cận dưới mở)** | Hậu tố: `(từ)? n u (trở lên \| đổ lên)` · Tiền tố: `trên`, `hơn`, `lớn hơn`, `cao hơn`, `tối thiểu`, `ít nhất`, `từ`, `>=`, `>` | `(min_val, None)` | `"pc trên 10 củ"` → `(10_000_000, None)` / `"màn hình từ 5tr trở lên"` → `(5_000_000, None)` |
+| **4a** | **Around Cue (Xấp xỉ có từ khóa)** | `khoảng`, `tầm`, `chừng`, `cỡ`, `gần`, `xấp xỉ`, `quanh`, `giá` + `n u` | Dải thích ứng `±15%` (tối thiểu `±200,000` VND, kẹp `>= 0`) | `"laptop khoảng 10 triệu"` → `(8_500_000, 11_500_000)` / `"chuột tầm 500k"` → `(300_000, 700_000)` |
+| **4b** | **Standalone Price (Đứng riêng có đơn vị)** | `n u` không kèm từ khóa so sánh (bỏ qua token độ phân giải `2K/4K/8K`) | Dải thích ứng `±15%` (tối thiểu `±200,000` VND, kẹp `>= 0`) | `"laptop 15 triệu"` → `(12_750_000, 17_250_000)` |
+
+### Công thức dải giá thích ứng (`_around_band`)
+
+```python
+def _around_band(center: int) -> tuple[int, int]:
+    delta = max(200_000, round(center * 0.15))
+    return (max(0, center - delta), center + delta)
 ```
 
 ---
 
-## 5. Chi Tiết Regex Pattern
+## 5. Bảo Vệ Chống Nhận Diện Nhầm Thông Số Kỹ Thuật (False-Positive Protection)
 
-### 5.1 Phân Tích Regex Patterns
+Mọi truy vấn chỉ có số gắn với thông số phần cứng đều được giữ nguyên (`price_min=None`, `price_max=None`):
 
-#### **Pattern 1: Range - "X-Y triệu"**
+| Truy vấn | Lý do không khớp giá | Kết quả |
+|---|---|---|
+| `"iPhone 15"` | Không có đơn vị tiền tệ | `clean_query="iPhone 15"`, `(None, None)` |
+| `"RAM 16GB"` | `GB` không nằm trong `_UNIT_PATTERN` | `clean_query="RAM 16GB"`, `(None, None)` |
+| `"pin 5000mAh"` | `mAh` không nằm trong `_UNIT_PATTERN` | `clean_query="pin 5000mAh"`, `(None, None)` |
+| `"màn hình 15.6 inch"` | `inch` không nằm trong `_UNIT_PATTERN` | `clean_query="màn hình 15.6 inch"`, `(None, None)` |
+| `"card đồ họa RTX 4060"` | Không có đơn vị tiền tệ | `clean_query="card đồ họa RTX 4060"`, `(None, None)` |
+| `"điện thoại 5G"` | `G` không nằm trong `_UNIT_PATTERN` | `clean_query="điện thoại 5G"`, `(None, None)` |
+| `"màn hình 2K"`, `"TV 4K"`, `"camera 8K"` | `_is_resolution_token()` loại đơn vị `k` có giá trị `< 10,000` VND | `clean_query` giữ nguyên, `(None, None)` |
+| `"củ sạc 65W"` | Negative lookahead `củ(?!\s+sạc\b)` / `cu(?!\s+sac\b)` | `clean_query="củ sạc 65W"`, `(None, None)` |
 
-```python
-r'(\d+(?:[.,]\d+)?)\s*-\s*(\d+(?:[.,]\d+)?)\s*triệu'
-```
-
-**Giải thích:**
-- `(\d+(?:[.,]\d+)?)` - Số đầu (có thể có dấu phẩy/chấm)
-  - `\d+` - Một hoặc nhiều chữ số
-  - `(?:[.,]\d+)?` - Tùy chọn: dấu phẩy/chấm + chữ số (cho số lẻ)
-- `\s*-\s*` - Dấu gạch ngang (với khoảng trắng xung quanh)
-- `(\d+(?:[.,]\d+)?)` - Số thứ hai
-- `\s*triệu` - Từ "triệu"
-
-**Ví dụ Match:**
-- "5-10 triệu" → Nhóm 1: "5", Nhóm 2: "10"
-- "5-10triệu" → Vẫn match
-- "5.5-10.5 triệu" → Nhóm 1: "5.5", Nhóm 2: "10.5"
-
-**Chuyển Đổi:**
-```python
-min_val = 5 → 5_000_000
-max_val = 10 → 10_000_000
-```
+Ngoài ra, biên từ Unicode `(?<!\w)` và `(?!\w)` ngăn đơn vị ngắn như `tr`, `k`, `cu` khớp bên trong một từ khác.
 
 ---
 
-#### **Pattern 2: Under - "dưới X triệu"**
+## 6. Làm Sạch `clean_query` & Loại Bỏ Từ Nối Dư Thừa
 
-```python
-r'dưới\s+(\d+(?:[.,]\d+)?)\s*triệu'
-```
+Hàm `_strip_span_and_normalize()` xóa toàn bộ đoạn khớp mẫu giá và quét ngược ngay phía trước để loại bỏ các cụm từ dẫn giá mồ côi (`_ORPHAN_CUE_PREFIX_RE`):
 
-**Giải thích:**
-- `dưới` - Từ khóa "dưới"
-- `\s+` - Một hoặc nhiều khoảng trắng
-- `(\d+(?:[.,]\d+)?)` - Số
-- `\s*triệu` - Từ "triệu" (khoảng trắng tùy chọn)
+- `trong tầm giá`, `trong khoảng giá`, `trong tầm`, `trong khoảng`
+- `tầm giá`, `mức giá`, `khoảng giá`
+- `giá khoảng`, `giá tầm`, `giá bán`
+- `tầm`, `khoảng`, `giá`
 
-**Ví dụ Match:**
-- "dưới 5 triệu" → Nhóm 1: "5"
-- "dưới5triệu" → Không match (cần ít nhất 1 space sau "dưới")
-- "dưới 5.5 triệu" → Nhóm 1: "5.5"
+Sau khi xóa, khoảng trắng thừa và dấu câu sát biên (` ,.;:-–—`) được chuẩn hóa gọn gàng.
 
-**Chuyển Đổi:**
-```python
-min = 0
-max = 5 → 5_000_000
-```
+| Truy vấn gốc | `clean_query` | `detected_price_text` | `(price_min, price_max)` |
+|---|---|---|---|
+| `"laptop văn phòng trong khoảng 12-18 triệu"` | `"laptop văn phòng"` | `"trong khoảng 12-18 triệu"` | `(12_000_000, 18_000_000)` |
+| `"điện thoại tầm giá dưới 10tr"` | `"điện thoại"` | `"tầm giá dưới 10tr"` | `(0, 10_000_000)` |
+| `"dưới 5 triệu"` | `""` | `"dưới 5 triệu"` | `(0, 5_000_000)` |
 
 ---
 
-#### **Pattern 3: Above - "trên X triệu" / "X triệu trở lên" / "từ X triệu"**
+## 7. Hợp Nhất Bộ Lọc Thủ Công (`merge_price_bounds`)
 
-```python
-r'(?:trên|từ)\s+(\d+(?:[.,]\d+)?)\s*triệu|(\d+(?:[.,]\d+)?)\s*triệu\s+trở\s+lên'
-```
+Người dùng có thể truyền thêm `price_min` và/hoặc `price_max` thủ công từ UI/API. `merge_price_bounds(parsed, manual_min, manual_max)` xử lý theo quy tắc ưu tiên độc lập từng chiều (single-sided override):
 
-**Giải thích:**
-- `(?:trên|từ)` - "trên" hoặc "từ" (non-capturing group)
-- Hoặc `|` - Hoặc
-- `(\d+(?:[.,]\d+)?)\s*triệu\s+trở\s+lên` - "X triệu trở lên"
-
-**Ví dụ Match:**
-- "trên 10 triệu" → Nhóm 1: "10"
-- "từ 15 triệu" → Nhóm 1: "15"
-- "20 triệu trở lên" → Nhóm 2: "20"
-
-**Chuyển Đổi:**
-```python
-min = 10 → 10_000_000
-max = infinity (không giới hạn)
-```
+1. **Cả hai `manual_min` và `manual_max` đều có giá trị**: dùng hoàn toàn giá trị thủ công; tự động hoán đổi nếu `manual_min > manual_max`.
+2. **Chỉ có một đầu mút thủ công**: đầu mút có giá trị sẽ ghi đè lên giá trị NLP ở cùng phía, đầu mút còn lại giữ giá trị từ NLP.
+3. **Xung đột sau khi ghép một chiều** (`final_min > final_max`): loại bỏ đầu mút đến từ NLP ở phía đối diện để không tạo ra khoảng rỗng vô nghĩa:
+   - Nếu `manual_min` gây xung đột → trả `(manual_min, None)`.
+   - Nếu `manual_max` gây xung đột → trả `(None, manual_max)`.
 
 ---
 
-## 6. Xử Lý Số Lẻ và Định Dạng
+## 8. Elasticsearch 8.11 Native Pre-Filtering
 
-### 6.1 Hàm Chuẩn Hóa
+### Vì sao loại bỏ lọc hậu kỳ bằng Python (post-filtering)?
 
-```python
-# Chuyển "5,5" hoặc "5.5" thành 5.5
-value_str = "5.5".replace(',', '.')  # Hoặc "5,5" → "5.5"
-value_float = float(value_str)  # 5.5
-value_vnd = int(value_float * 1_000_000)  # 5_500_000
-```
+Trong thiết kế cũ, Elasticsearch tìm top-`N` sản phẩm trước rồi Python mới duyệt và loại bỏ sản phẩm ngoài khoảng giá. Cách này gây ra hai lỗi nghiêm trọng:
+- **Kết quả rỗng giả tạo (Zero-Recall Collapse):** Khi 40 sản phẩm giống nhất đều đắt hơn ngân sách (ví dụ `"laptop dưới 10 triệu"`), bộ lọc hậu kỳ loại bỏ toàn bộ và trả về rỗng dù danh mục vẫn còn sản phẩm phù hợp.
+- **Lỗi runtime với `price: null`:** Dữ liệu sản phẩm chưa có giá (`"Liên hệ"`) được lưu `null`, dễ gây lỗi so sánh kiểu dữ liệu (`TypeError`) nếu code lọc không kiểm tra chặt.
 
-**Ví dụ:**
-- Input: "5,5 triệu" → Output: 5_500_000 VND
-- Input: "5.5 triệu" → Output: 5_500_000 VND
-- Input: "5 triệu" → Output: 5_000_000 VND
-
----
-
-## 7. Lọc Elasticsearch
-
-### 7.1 Hàm Lọc Giá
-
-**File**: `backend/app/es_client.py`
-
-**Hàm**: `filter_by_price()`
+### Triển khai chuẩn trong `ESClient._build_es_filters()`
 
 ```python
-def filter_by_price(self, products, price_range):
-    """
-    Lọc danh sách sản phẩm theo phạm vi giá.
-    
-    Args:
-        products: Danh sách sản phẩm
-        price_range: (min_price, max_price) tuple
-    
-    Returns:
-        Danh sách sản phẩm trong phạm vi giá
-    """
-    min_price, max_price = price_range
-    
-    filtered = []
-    for product in products:
-        price = product.get('price', 0)
-        
-        # Kiểm tra điều kiện
-        if price >= min_price:
-            # Nếu max_price là infinity, không kiểm tra upper bound
-            if max_price == float('inf') or price <= max_price:
-                filtered.append(product)
-    
-    return filtered
+@staticmethod
+def _build_es_filters(
+    category_filter: str | None,
+    price_min: int | None,
+    price_max: int | None,
+) -> list[dict[str, Any]]:
+    filters: list[dict[str, Any]] = []
+    if category_filter and category_filter.strip():
+        filters.append({"term": {"category": category_filter.strip()}})
+
+    range_spec: dict[str, int] = {}
+    if price_min is not None:
+        range_spec["gte"] = int(price_min)
+    if price_max is not None:
+        range_spec["lte"] = int(price_max)
+    if range_spec:
+        filters.append({"range": {"price": range_spec}})
+
+    return filters
 ```
 
-**Logic:**
-```
-Nếu price_range = (0, 5_000_000)
-  ✓ Product với price=3_000_000 → 3M >= 0 AND 3M <= 5M → PASS
-  ✗ Product với price=6_000_000 → 6M >= 0 AND 6M > 5M → FAIL
-  ✓ Product với price=5_000_000 → 5M >= 0 AND 5M <= 5M → PASS
-
-Nếu price_range = (10_000_000, infinity)
-  ✗ Product với price=9_000_000 → 9M < 10M → FAIL
-  ✓ Product với price=10_000_000 → 10M >= 10M AND (infinity) → PASS
-  ✓ Product với price=100_000_000 → 100M >= 10M AND (infinity) → PASS
-```
-
----
-
-## 8. Flow Code Chi Tiết (Keyword Search)
-
-### 8.1 Hàm `keyword_search()` trong es_client.py
-
-```python
-def keyword_search(self, index_name, query_text, category_filter=None, 
-                   size=20, apply_price_filter=True, manual_price_range=None):
-    """
-    Tìm kiếm sản phẩm theo keyword với tùy chọn lọc giá.
-    """
-    
-    # ============= BƯỚC 1: Xử lý query =============
-    is_wildcard = query_text == "*"  # Nếu là wildcard (tìm tất cả)
-    
-    if not query_text or (not is_wildcard and not query_text.strip()): 
-        return []
-    
-    keywords = [] if is_wildcard else query_text.split()  # Tách từ khóa
-    
-    # ============= BƯỚC 2: Trích xuất giá =============
-    price_range = manual_price_range  # Nếu có parameter giá manual
-    
-    if not price_range and apply_price_filter:
-        # Trích xuất giá từ query text
-        price_range = self.extract_price_range_from_query(query_text)
-        if price_range:
-            print(f"💰 Phát hiện khoảng giá từ query: {price_range[0]:,} - {price_range[1]:,} VND")
-    elif price_range and apply_price_filter:
-        print(f"💰 Sử dụng khoảng giá manual: {price_range[0]:,} - {price_range[1]:,} VND")
-    
-    # ============= BƯỚC 3: Xây dựng Elasticsearch query =============
-    if is_wildcard:
-        # Match tất cả products
-        query_body = {
-            "size": size * 2, 
-            "query": {
-                "bool": {
-                    "must": [{"match_all": {}}], 
-                    "filter": []
-                }
-            }
-        }
-    else:
-        # Match các keyword
-        should_clauses = []
-        for keyword in keywords:
-            should_clauses.append({
-                "match": {"name": {"query": keyword, "boost": 2}}  # Name có trọng số cao hơn
-            })
-            should_clauses.append({
-                "match": {"description": keyword}
-            })
-        
-        query_body = {
-            "size": size * 2, 
-            "query": {
-                "bool": {
-                    "should": should_clauses, 
-                    "minimum_should_match": 1,  # Ít nhất 1 keyword phải match
-                    "filter": []
-                }
-            }
-        }
-    
-    # Thêm category filter nếu có
-    if category_filter: 
-        query_body["query"]["bool"]["filter"].append({
-            "term": {"category": category_filter}
-        })
-    
-    # ============= BƯỚC 4: Thực hiện tìm kiếm ES =============
-    print(f"🔍 Tìm kiếm Keyword (Keywords: {keywords if not is_wildcard else 'ALL'}, Category: {category_filter})...")
-    
-    res = self.client.search(index=index_name, body=query_body)
-    hits = [{"_id": hit['_id'], **hit['_source']} for hit in res['hits']['hits']]
-    
-    # ============= BƯỚC 5: Lọc theo giá =============
-    if price_range:
-        original_count = len(hits)
-        hits = self.filter_by_price(hits, price_range)
-        filtered_count = len(hits)
-        print(f"   📊 Lọc giá: {original_count} → {filtered_count} sản phẩm (khoảng {price_range[0]:,} - {price_range[1]:,})")
-    
-    # ============= BƯỚC 6: Giới hạn kích thước và merge ratings =============
-    hits = hits[:size]  # Giới hạn kết quả
-    hits_with_ratings = self._merge_ratings_to_hits(hits)
-    
-    print(f"✅ Tìm thấy {len(hits_with_ratings)} kết quả Keyword (sau lọc giá).")
-    
-    return hits_with_ratings
-```
-
----
-
-## 9. Ví Dụ Cụ Thể: "laptop dưới 5 triệu"
-
-### 9.1 Luồng Thực Thi
-
-**Bước 1**: User gõ "laptop dưới 5 triệu" và nhấn Enter
-
-**Bước 2**: Frontend gửi request:
-```
-GET /search-keyword?query=laptop%20d%C6%B0%E1%BB%9Bi%205%20tri%E1%BB%87u
-GET /search-semantic-suggestions?query=laptop%20d%C6%B0%E1%BB%9Bi%205%20tri%E1%BB%87u
-```
-
-**Bước 3**: Backend nhận query text: `"laptop dưới 5 triệu"`
-
-**Bước 4**: Gọi `extract_price_range_from_query("laptop dưới 5 triệu")`
-```python
-# Regex match: r'dưới\s+(\d+(?:[.,]\d+)?)\s*triệu'
-# Match found: "dưới 5 triệu"
-# Group 1: "5"
-
-min_val = float("5".replace(',', '.')) = 5.0
-max_val = 5.0
-return (5_000_000, 5_000_000)
-```
-
-**Bước 5**: Tách keyword từ query:
-```python
-keywords = "laptop dưới 5 triệu".split()
-# = ["laptop", "dưới", "5", "triệu"]
-```
-
-**Bước 6**: Xây dựng Elasticsearch query:
-```json
-{
-  "size": 40,
-  "query": {
+Mệnh đề `filters` được nhúng trực tiếp vào:
+- **BM25 search (`_bm25_candidates` & `keyword_search`)**:
+  ```json
+  {
     "bool": {
-      "should": [
-        {"match": {"name": {"query": "laptop", "boost": 2}}},
-        {"match": {"description": "laptop"}},
-        {"match": {"name": {"query": "dưới", "boost": 2}}},
-        {"match": {"description": "dưới"}},
-        ...
+      "must": [
+        {
+          "multi_match": {
+            "query": "laptop văn phòng",
+            "fields": ["name^3", "description"],
+            "type": "best_fields",
+            "fuzziness": "AUTO",
+            "operator": "or"
+          }
+        }
       ],
-      "minimum_should_match": 1,
-      "filter": []
+      "filter": [
+        { "range": { "price": { "gte": 0, "lte": 15000000 } } }
+      ]
     }
   }
+  ```
+- **HNSW kNN search (`_knn_candidates`)**:
+  ```json
+  {
+    "field": "product_embedding",
+    "query_vector": [0.01, -0.02, "..."],
+    "k": 60,
+    "num_candidates": 100,
+    "filter": {
+      "bool": {
+        "filter": [
+          { "range": { "price": { "gte": 0, "lte": 15000000 } } }
+        ]
+      }
+    }
+  }
+  ```
+
+Nhờ index mapping lưu trường `price` với kiểu `"double"`, các document có `price: null` được Elasticsearch tự động loại khỏi `range` filter an toàn và **100%** kết quả trong cả 60 truy vấn benchmark có ràng buộc giá đều tuân thủ ngân sách (`Price Compliance = 100.0%`).
+
+Trường hợp `clean_query` rỗng sau khi bóc giá (ví dụ user chỉ gõ `"dưới 5 triệu"`), `hybrid_search` chuyển sang chế độ `filter_only` (`match_all` + `filter` + sắp xếp `price asc, missing: _last`).
+
+---
+
+## 9. Ví Dụ Gọi API (Port 8001)
+
+```bash
+# Hybrid Search tự động bóc tách khoảng giá từ tiếng Việt tự nhiên
+curl "http://localhost:8001/search-hybrid?query=laptop%20v%C4%83n%20ph%C3%B2ng%20d%C6%B0%E1%BB%9Bi%2015%20tri%E1%BB%87u&fusion=rrf&size=10"
+
+# Ghi đè một đầu mút giá thủ công (giữ cận trên NLP hoặc ngược lại)
+curl "http://localhost:8001/search-hybrid?query=laptop%20d%C6%B0%E1%BB%9Bi%2015%20tri%E1%BB%87u&price_min=10000000"
+
+# Các endpoint tương thích ngược
+curl "http://localhost:8001/search-keyword?query=tai%20nghe%20500k%20%C4%91%E1%BA%BFn%202tr&size=10"
+curl "http://localhost:8001/search-semantic-suggestions?query=pc%20tr%C3%AAn%2010%20c%E1%BB%A7&size=5"
+```
+
+Ví dụ `parsed_filters` trả về từ `/search-hybrid`:
+
+```json
+{
+  "query": "laptop văn phòng dưới 15 triệu",
+  "parsed_filters": {
+    "clean_query": "laptop văn phòng",
+    "price_min": 0,
+    "price_max": 15000000,
+    "detected_price_text": "dưới 15 triệu"
+  },
+  "fusion_method": "rrf",
+  "reranked": false
 }
 ```
-
-**Bước 7**: Elasticsearch trả về tất cả products có chứa các keyword
-
-**Bước 8**: Python lọc theo giá:
-```python
-# price_range = (5_000_000, 5_000_000)
-# Chỉ giữ products với price >= 5_000_000 AND price <= 5_000_000
-# (chỉ cách gần đúng)
-```
-
-**Bước 9**: Trả về tối đa 20 results
-
----
-
-## 10. Ví Dụ 2: "điện thoại 10-15 triệu"
-
-### 10.1 Luồng Thực Thi
-
-**Query text**: `"điện thoại 10-15 triệu"`
-
-**Bước 1**: Extract price:
-```python
-# Regex match: r'(\d+(?:[.,]\d+)?)\s*-\s*(\d+(?:[.,]\d+)?)\s*triệu'
-# Match: "10-15 triệu"
-# Group 1: "10", Group 2: "15"
-
-min_val = 10 → 10_000_000
-max_val = 15 → 15_000_000
-return (10_000_000, 15_000_000)
-```
-
-**Bước 2**: Keywords: `["điện", "thoại", "10-15", "triệu"]`
-
-**Bước 3**: Elasticsearch tìm products chứa "điện" hoặc "thoại"
-
-**Bước 4**: Filter lọc: giữ products với `10M <= price <= 15M`
-
-**Result**: Điện thoại trong khoảng 10-15 triệu
-
----
-
-## 11. Ví Dụ 3: "máy tính trên 20 triệu"
-
-### 11.1 Luồng Thực Thi
-
-**Query text**: `"máy tính trên 20 triệu"`
-
-**Bước 1**: Extract price:
-```python
-# Regex match: r'(?:trên|từ)\s+(\d+(?:[.,]\d+)?)\s*triệu'
-# Match: "trên 20 triệu"
-# Group 1: "20"
-
-min_val = 20 → 20_000_000
-max_val = infinity (không giới hạn)
-return (20_000_000, float('inf'))
-```
-
-**Bước 2**: Keywords: `["máy", "tính", "trên", "20", "triệu"]`
-
-**Bước 3**: Elasticsearch tìm products chứa "máy" hoặc "tính"
-
-**Bước 4**: Filter lọc: giữ products với `price >= 20M` (không có upper limit)
-
-**Result**: Máy tính từ 20 triệu trở lên (không có giới hạn trên)
-
----
-
-## 12. Backend Files Structure
-
-```
-backend/app/
-├── main.py
-│   └── @app.get("/search-keyword")
-│       ├── Nhận query parameter
-│       ├── Gọi es_client.keyword_search()
-│       └── Trả về JSON results
-│
-└── es_client.py
-    ├── extract_price_range_from_query()  ← HÀM CHÍNH TRÍCH XUẤT GIÁ
-    ├── keyword_search()
-    ├── semantic_search_suggestions()
-    ├── filter_by_price()
-    └── class ESClient()
-```
-
----
-
-## 13. Frontend Integration
-
-### 13.1 Hàm Frontend Gửi Request
-
-**File**: `frontend/app.js`
-
-```javascript
-async function fetchKeywordSearch(queryText, category, priceMin = null, priceMax = null) {
-    const params = new URLSearchParams();
-    if (queryText) params.append('query', queryText);
-    if (category) params.append('category', category);
-    if (priceMin !== null) params.append('price_min', priceMin);
-    if (priceMax !== null) params.append('price_max', priceMax);
-    
-    const url = `http://localhost:8000/search-keyword?${params.toString()}`;
-    
-    const response = await fetch(url);
-    const data = await response.json();
-    
-    // Hiển thị kết quả
-    displayProducts(data, keywordResultsGrid);
-}
-```
-
-**Flow**:
-1. User nhập: "laptop dưới 5 triệu"
-2. Gọi: `fetchKeywordSearch("laptop dưới 5 triệu", "")`
-3. URL: `http://localhost:8000/search-keyword?query=laptop%20dưới%205%20triệu`
-4. Backend nhận query, extract giá → filter → trả về results
-5. Frontend hiển thị
-
----
-
-## 14. Tóm Tắt Logic
-
-```
-┌─────────────────────────────────────────────────┐
-│ USER INPUT: "laptop dưới 5 triệu"              │
-└────────────┬────────────────────────────────────┘
-             │
-             ▼
-┌─────────────────────────────────────────────────┐
-│ REGEX MATCHING                                  │
-│ Pattern: r'dưới\s+(\d+)\s*triệu'              │
-│ Match: "dưới 5 triệu"                         │
-│ Extract: number = 5                            │
-└────────────┬────────────────────────────────────┘
-             │
-             ▼
-┌─────────────────────────────────────────────────┐
-│ NUMBER CONVERSION                               │
-│ 5 * 1_000_000 = 5_000_000 VND                  │
-│ price_range = (0, 5_000_000)                   │
-└────────────┬────────────────────────────────────┘
-             │
-             ▼
-┌─────────────────────────────────────────────────┐
-│ ELASTICSEARCH SEARCH                            │
-│ Find: products containing "laptop"             │
-│ Filter: price >= 0 AND price <= 5_000_000      │
-└────────────┬────────────────────────────────────┘
-             │
-             ▼
-┌─────────────────────────────────────────────────┐
-│ RETURN RESULTS                                  │
-│ ✓ Laptop 3 triệu                               │
-│ ✓ Laptop 4.5 triệu                             │
-│ ✗ Laptop 7 triệu (ngoài range)                 │
-└─────────────────────────────────────────────────┘
-```
-
----
-
-## 15. Các Trường Hợp Edge Case
-
-### 15.1 Xử Lý Lỗi
-
-| Input | Xử Lý |
-|-------|--------|
-| "laptop" | Không tìm giá → giá = None → tìm tất cả laptop |
-| "100 triệu" | Không match regex → giá = None |
-| "5-5 triệu" | Min = 5, Max = 5 → price chính xác = 5M |
-| "0.5-2 triệu" | Min = 500K, Max = 2M → OK |
-| "trên 0 triệu" | Min = 0, Max = ∞ → tất cả products |
-
-### 15.2 Khi Nào Giá = None
-
-```python
-# Nếu không match regex, trả về None
-# Backend vẫn tìm kiếm nhưng không lọc giá
-# Ví dụ: "laptop không có keyword giá"
-# → Tìm tất cả laptop, hiển thị hết
-```
-
----
-
-## 16. Kết Luận
-
-Hệ thống sử dụng **Regex Patterns** để:
-
-1. **Nhận diện giá**: Tìm text matching như "dưới X", "X-Y", "trên X"
-2. **Trích xuất số**: Lấy giá trị X, Y từ text
-3. **Chuyển đổi**: X triệu → X × 1,000,000 VND
-4. **Lọc**: Chỉ giữ products trong phạm vi giá
-
-**Ưu điểm:**
-- ✅ Tự động nhận diện giá từ user input
-- ✅ Không cần button riêng
-- ✅ Hỗ trợ nhiều format
-- ✅ Kết hợp với keyword search
-
-**Hạn chế:**
-- ⚠️ Phải gõ chính xác format
-- ⚠️ Số lẻ cần dùng dấu phẩy/chấm
-- ⚠️ Chỉ hỗ trợ VND, không hỗ trợ USD/currencies khác

@@ -1,48 +1,56 @@
-# 🧠 DeepSuggest - Hệ Thống Tìm Kiếm Ngữ Nghĩa & Gợi Ý Sản Phẩm Thông Minh
+# 🧠 DeepSuggest v2.0 — Hệ Thống Tìm Kiếm Lai (Hybrid Search) & Gợi Ý Sản Phẩm Tiếng Việt
 
 <p align="center">
+  <img src="https://img.shields.io/badge/Version-2.0.0-4F46E5?style=for-the-badge" alt="Version 2.0.0" />
   <img src="https://img.shields.io/badge/Python-3.10+-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python" />
-  <img src="https://img.shields.io/badge/FastAPI-0.100+-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="FastAPI" />
+  <img src="https://img.shields.io/badge/FastAPI-Lifespan_DI-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="FastAPI" />
   <img src="https://img.shields.io/badge/Elasticsearch-8.11.4-005571?style=for-the-badge&logo=elasticsearch&logoColor=white" alt="Elasticsearch" />
   <img src="https://img.shields.io/badge/Docker-Compose-2496ED?style=for-the-badge&logo=docker&logoColor=white" alt="Docker" />
   <img src="https://img.shields.io/badge/PyTorch-CPU_Optimized-EE4C2C?style=for-the-badge&logo=pytorch&logoColor=white" alt="PyTorch" />
-  <img src="https://img.shields.io/badge/HuggingFace-Sentence_Transformers-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black" alt="HuggingFace" />
+  <img src="https://img.shields.io/badge/HuggingFace-Vietnamese_Bi--Encoder-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black" alt="HuggingFace" />
 </p>
 
-> **DeepSuggest** là hệ thống tìm kiếm và gợi ý sản phẩm dựa trên nội dung (**Content-Based Recommendation**) và tìm kiếm ngữ nghĩa (**Semantic Search**) ứng dụng công nghệ **Vector Embedding (Dense Vectors)** và **kNN Search trên Elasticsearch 8.x**, kết hợp bộ lọc trích xuất khoảng giá tự nhiên bằng NLP/Regex.
+> **DeepSuggest v2.0** là hệ thống tìm kiếm lai (**True Hybrid Search: BM25 + HNSW kNN**) và gợi ý sản phẩm dựa trên nội dung (**Content-Based Recommendation with MMR**) dành cho dữ liệu thương mại điện tử tiếng Việt. Phiên bản v2.0 nâng cấp toàn diện từ pipeline xử lý ngôn ngữ tiếng Việt, bộ phân tích câu truy vấn giá tự nhiên, hợp nhất xếp hạng **Reciprocal Rank Fusion (RRF) / Weighted Linear Fusion**, Cross-Encoder reranking tùy chọn, đến bộ đánh giá thực nghiệm chuẩn IR.
 
 ---
 
 ## 📑 Mục Lục
-- [🌟 Tính Năng Nổi Bật](#-tính-năng-nổi-bật)
+- [🌟 Tính Năng Nổi Bật (v2.0)](#-tính-năng-nổi-bật-v20)
 - [🏛️ Kiến Trúc Hệ Thống](#️-kiến-trúc-hệ-thống)
+- [📊 Kết Quả Đánh Giá Thực Nghiệm (Evaluation & Ablation Study)](#-kết-quả-đánh-giá-thực-nghiệm-evaluation--ablation-study)
 - [📁 Cấu Trúc Thư Mục](#-cấu-trúc-thư-mục)
 - [🚀 Hướng Dẫn Khởi Chạy Nhanh (Quick Start)](#-hướng-dẫn-khởi-chạy-nhanh-quick-start)
-- [🤖 Sử Dụng Orchestrator (run_all.py)](#-sử-dụng-orchestrator-run_allpy)
+- [🤖 Sử Dụng Orchestrator (`run_all.py`)](#-sử-dụng-orchestrator-run_allpy)
+- [🧪 Kiểm Thử, Lint & Đánh Giá](#-kiểm-thử-lint--đánh-giá)
 - [🔌 Đặc Tả API Endpoints](#-đặc-tả-api-endpoints)
 - [💻 Công Nghệ Sử Dụng](#-công-nghệ-sử-dụng)
 - [📚 Tài Liệu Kỹ Thuật Bổ Sung](#-tài-liệu-kỹ-thuật-bổ-sung)
+- [👤 Tác Giả & Bảo Trì](#-tác-giả--bảo-trì)
 
 ---
 
-## 🌟 Tính Năng Nổi Bật
+## 🌟 Tính Năng Nổi Bật (v2.0)
 
-* **🔍 Tìm kiếm kép (Hybrid Search):**
-  * **Keyword Search (BM25):** Tìm kiếm truyền thống với boost điểm độ khớp theo tên và mô tả sản phẩm.
-  * **Semantic Suggestions (Vector kNN):** Tìm kiếm theo ngữ nghĩa thực tế, hiểu ý định của người dùng ngay cả khi không trùng từ khóa chính xác.
-* **🧠 Mô hình Embedding tiếng Việt chuyên dụng:**
-  * Tích hợp mô hình `bkai-foundation-models/vietnamese-bi-encoder` ánh xạ văn bản sản phẩm thành dense vector **768 chiều**.
-  * Thuật toán chỉ mục HNSW (`cosine` similarity) trên Elasticsearch cho tốc độ phản hồi tính bằng mili-giây.
-* **💰 Bộ lọc giá bằng Ngôn ngữ Tự nhiên (Natural Language Price Filtering):**
-  * Nhận diện và bóc tách khoảng giá tự động từ câu truy vấn (ví dụ: *"laptop dưới 15 triệu"*, *"điện thoại 5-10 triệu"*, *"tai nghe trên 2 triệu"*).
-* **🎯 Gợi ý sản phẩm tương tự (Content-Based Recommendation):**
-  * Khi người dùng xem một sản phẩm, hệ thống tự động tính khoảng cách vector cosine và đề xuất **Top 5 sản phẩm tương đồng nhất**, loại trừ chính sản phẩm đang xem.
-* **📊 Đánh giá sao động (Dynamic Click-Based Rating):**
-  * Tự động lưu vết sự kiện người dùng click (`click_logs` index) và tính toán điểm rating thực tế cùng số sao hiển thị tương ứng.
-* **⚡ Cơ chế MD5 Cache thông minh:**
-  * Khi bổ sung dữ liệu mới, hệ thống tự động băm MD5 các trường của sản phẩm và chỉ tạo vector cho sản phẩm mới/sản phẩm có thay đổi, tránh tính toán lại lãng phí tài nguyên.
-* **🐳 Docker hóa tối ưu (Lightweight CPU Image):**
-  * Backend image sử dụng PyTorch CPU wheel chuyên biệt giúp giảm dung lượng image hơn 1.5GB và build siêu tốc.
+* **🧠 Hiểu Truy Vấn Tiếng Việt (`backend/app/query_parser.py`):**
+  * Trích xuất chính xác khoảng giá tự nhiên với số thập phân/phân tách hàng nghìn và đầy đủ đơn vị: `triệu`, `trieu`, `tr`, `củ`, `cu`, `nghìn`, `nghin`, `ngàn`, `ngan`, `k`, `đ`, `đồng`, `dong`, `vnd`, `vnđ`.
+  * Hỗ trợ 4 tầng ưu tiên: khoảng giá (`5-10 triệu`, `500k đến 2tr`), cận trên (`dưới 15 triệu`, `<= 10tr`, `15tr trở xuống`), cận dưới mở (`trên 10 củ`, `>= 15tr`, `từ 20 triệu` với `price_max = None`), và ngân sách xấp xỉ/đứng riêng (`khoảng 10 triệu` với dải thích ứng `±15%`, tối thiểu `200,000` VND).
+  * Tự động loại bỏ cụm giá và từ nối dư thừa (`giá`, `tầm giá`, `trong khoảng`) khỏi `clean_query`, đồng thời **chống nhận diện nhầm thông số kỹ thuật** (`iPhone 15`, `4K`, `16GB`, `5000mAh`, `15.6 inch`, `RTX 4060`, `5G`, `củ sạc 65W`).
+* **🔍 Tìm Kiếm Lai Thực Thụ (`GET /search-hybrid`):**
+  * Kết hợp **BM25 pre-filter** trên Elasticsearch 8.11 với custom analyzer `vi_search_analyzer` (`standard` tokenizer + `lowercase` + `asciifolding` + từ điển đồng nghĩa điện máy/công nghệ tiếng Việt + `fuzziness: AUTO`, ưu tiên `name^3`) và **HNSW kNN pre-filter** (`knn.filter`).
+  * Hợp nhất xếp hạng bằng **Reciprocal Rank Fusion (RRF)** hoặc **Weighted Linear Fusion** (Min-Max normalized) trong `backend/app/fusion.py`, kèm nhãn giải thích tiếng Việt (`Khớp từ khóa (#1) & ngữ nghĩa (#2)`).
+  * Hỗ trợ tùy chọn Stage-2 **Cross-Encoder Reranking** (`BAAI/bge-reranker-v2-m3`, bật qua `RERANKER_ENABLED=true` và tham số `rerank=true`).
+* **📝 Pipeline NLP Tiếng Việt & MD5 Cache Thông Minh:**
+  * `scripts/build_dataset.py` thay thế bước xử lý thủ công bằng ETL tái lập hoàn toàn (chuẩn hóa schema, giá, text và khử trùng lặp ID).
+  * `backend/app/text_utils.py` làm sạch nhiễu crawl (`"Xem thông tin hãng"`, lỗi dính câu), trích xuất ưu tiên thông số kỹ thuật quan trọng để vừa vặn cửa sổ **256 token** của PhoBERT/`vietnamese-bi-encoder`, hỗ trợ tách từ tiếng Việt bằng `pyvi`.
+  * `scripts/embed_to_json.py` dùng **MD5 hash thông minh** chỉ băm các trường ảnh hưởng ngữ nghĩa (`id`, `name`, `description`, tùy chọn `category`, `model_name`, `use_segmentation`, `include_category`) — **loại trừ `price` và `image_url`** để cập nhật giá/ảnh không phải tính lại embedding.
+* **🎯 Gợi Ý Đa Dạng Hóa MMR (`GET /recommend/{product_doc_id}`):**
+  * Loại trừ chính sản phẩm đang xem ngay trong `knn.filter` của Elasticsearch 8.x.
+  * Áp dụng **Maximal Marginal Relevance (MMR)** kết hợp độ tương đồng phân khúc giá (`price_weight=0.15`) và sinh nhãn giải thích tiếng Việt (*"Rất tương đồng ngữ nghĩa · cùng danh mục · cùng tầm giá"*).
+  * Tự động loại trường `product_embedding` khỏi mọi payload trả về API để giảm băng thông và độ trễ.
+* **🛡️ Backend & Frontend Đã Gia Cố (Hardened v2.0):**
+  * FastAPI quản lý vòng đời bằng `lifespan` (không nạp model lúc import), Dependency Injection `ESClient`, cấu hình tập trung bằng `pydantic-settings` (`config.py`), schema Pydantic v2 (`schemas.py`), các route đồng bộ chạy trên threadpool không chặn event loop.
+  * Endpoint `GET /health` báo cáo trạng thái Elasticsearch, embedding model và reranker; `POST /log-click` chống spam click theo cooldown (`client_id`, `refresh=False`).
+  * Giao diện `frontend/` chống XSS (`escapeHtml`, `sanitizeUrl`), có bộ lọc giá tương tác, chip hiển thị bộ lọc đã nhận diện (`parsed_filters`), và nút chuyển đổi **Hybrid Mode vs. Compare Mode** (so sánh song song Keyword BM25 và Semantic kNN).
 
 ---
 
@@ -50,69 +58,123 @@
 
 ```mermaid
 flowchart TD
-    subgraph DataPipeline [Data ETL Pipeline - Offline]
-        Raw[Excel / CSV Data] --> Preprocess[scripts/preprocess_csv.py]
-        Preprocess --> CleanJSON[data/mock_products.json]
-        CleanJSON --> Embed[scripts/embed_to_json.py<br/>Bi-Encoder + MD5 Cache]
-        Embed --> VectorData[data/mock_products_with_embedding.json<br/>768-dim Vector]
-        VectorData --> BulkImport[scripts/import_to_elasticsearch.py]
+    subgraph ETL["Offline Data & NLP Pipeline"]
+        Raw["Raw Excel / CSV Catalog"] --> Build["scripts/build_dataset.py or preprocess_csv.py"]
+        Build --> CleanJSON["data/mock_products.json"]
+        CleanJSON --> TextUtils["backend/app/text_utils.py (Clean, Key Specs, pyvi)"]
+        TextUtils --> Embed["scripts/embed_to_json.py (Bi-Encoder + Smart MD5 Cache)"]
+        Embed --> VectorJSON["data/mock_products_with_embedding.json (768-dim)"]
+        VectorJSON --> Import["scripts/import_to_elasticsearch.py (Validate & Bulk)"]
     end
 
-    subgraph Storage [Elasticsearch 8.11.4 Cluster]
-        BulkImport --> ProductsIndex[(products Index<br/>HNSW Vector + BM25)]
-        BackendAPI <-->|Log clicks & Get ratings| LogsIndex[(click_logs Index)]
-        BackendAPI <-->|kNN Vector Query & Filter| ProductsIndex
+    subgraph ES["Elasticsearch 8.11.4 Cluster"]
+        Import --> ProductsIdx[("products Index (vi_search_analyzer, double price, HNSW 768-dim)")]
+        API -->|"Pre-filtered BM25 + kNN.filter"| ProductsIdx
+        API -->|"Click Logs & Rating Aggs"| ClickIdx[("click_logs Index (refresh=False)")]
     end
 
-    subgraph Service [FastAPI Service - Port 8001]
-        BackendAPI[FastAPI App<br/>es_client.py + main.py]
+    subgraph Backend["FastAPI Service v2.0 (Host Port 8001)"]
+        API["main.py (lifespan + DI + /health)"] --> Parser["query_parser.py (VI Price Extraction & clean_query)"]
+        API --> Client["es_client.py (Hybrid, kNN, MMR, Deduplication)"]
+        Client --> Fusion["fusion.py (RRF, Linear, MMR, Explainability)"]
+        Client --> Rerank["reranker.py (Optional Cross-Encoder)"]
     end
 
-    subgraph Client [User Interface]
-        Frontend[Frontend Web Client<br/>Vanilla HTML/CSS/JS] <-->|REST API Calls| BackendAPI
+    subgraph UI["Frontend Web Client"]
+        Web["frontend/ (XSS-safe, Filter Chips, Hybrid & Compare Mode)"] <-->|"REST API Calls"| API
+    end
+
+    subgraph Eval["Evaluation & Testing"]
+        Bench["eval/run_benchmark.py (60 VI Queries, Ablation)"] -.->|"Offline or Live"| Backend
+        SimEval["scripts/evaluate_similarity.py (Price-Tier, ILD, Coverage)"] -.->|"Offline or ES 8.x"| ProductsIdx
     end
 ```
+
+---
+
+## 📊 Kết Quả Đánh Giá Thực Nghiệm (Evaluation & Ablation Study)
+
+Tất cả số liệu dưới đây được đo trực tiếp trên danh mục **1,491 sản phẩm** thực tế (`data/mock_products.json` & `data/mock_products_with_embedding.json`), đảm bảo khả năng tái lập hoàn toàn qua `eval/run_benchmark.py` và `scripts/evaluate_similarity.py`.
+
+### 1. Search Benchmark (60 truy vấn tiếng Việt, `K=5`)
+
+Bộ truy vấn `eval/benchmark_queries.json` bao gồm **4 nhóm**: `exact_keyword`, `semantic_intent`, `price_constrained`, và `no_diacritics_typo`.
+
+#### a) Fast Offline Ablation (TF-IDF word+char proxy)
+
+| Phương pháp | P@5 | R@5 | MRR@5 | nDCG@5 | Price Compl. |
+|---|---:|---:|---:|---:|---:|
+| `BM25 (Raw / No Fold)` | 0.6267 | 0.1893 | 0.7417 | 0.6144 | 66.7% |
+| `BM25 (VI Fold + Pre-Filter)` | 0.8667 | 0.2377 | 0.9172 | 0.8206 | 100.0% |
+| `Dense Cosine (TF-IDF Proxy)` | 0.8633 | 0.2338 | 0.8603 | 0.8074 | 100.0% |
+| **`Hybrid RRF (k=60)`** | **0.9067** | **0.2438** | **0.9325** | **0.8431** | **100.0%** |
+| `Hybrid Linear (alpha=0.50)` | 0.8833 | 0.2437 | 0.8833 | 0.8189 | 100.0% |
+
+> **Nhận xét:** Chỉ riêng việc bổ sung **bỏ dấu tiếng Việt (`asciifolding`) + NLP price pre-filter** đã nâng `BM25` từ `P@5 = 0.6267` lên `0.8667` và **Price Compliance từ `66.7%` lên `100.0%`**. Hợp nhất **`Hybrid RRF (k=60)`** đạt kết quả tốt nhất trên toàn bộ các chỉ số IR (`P@5 = 0.9067`, `MRR@5 = 0.9325`, `nDCG@5 = 0.8431`).
+
+#### b) Full Offline Bi-Encoder Ablation (vector `vietnamese-bi-encoder` hiện có chưa tách từ)
+
+| Phương pháp | P@5 | MRR@5 | nDCG@5 | Price Compl. | Latency p50 |
+|---|---:|---:|---:|---:|---:|
+| `Dense Cosine (vietnamese-bi-encoder)` | 0.7433 | 0.8333 | 0.6639 | 100.0% | 38.98 ms |
+| `Hybrid Linear (alpha=0.50)` | 0.8433 | 0.8728 | 0.7617 | 100.0% | 41.79 ms |
+
+> **Phát hiện quan trọng:** Vector cache cũ được nhúng khi chưa làm sạch nhiễu crawl và chưa tách từ tiếng Việt (`pyvi`), khiến `Dense Cosine` đơn lẻ chỉ đạt `P@5 = 0.7433`. Khi hợp nhất với BM25 tiếng Việt (`Hybrid Linear`), chất lượng tăng mạnh lên `P@5 = 0.8433` và `nDCG@5 = 0.7617` (+0.0978). Để tối đa hóa chất lượng ngữ nghĩa, nên chạy lại `python scripts/embed_to_json.py --force` với `text_utils` + `pyvi` rồi nạp lại vào ES bằng `--recreate`.
+
+### 2. Recommendation Quality (200 sản phẩm phân tầng / 10 danh mục, `K=5`)
+
+| Phương pháp | Cat P@5 *(baseline)* | Price-Tier P@5 (±35%) | ILD@5 (Đa dạng) | Catalog Coverage |
+|---|---:|---:|---:|---:|
+| `Cosine Top-K` | 0.9950 | 0.5840 | 0.1222 | 46.81% (698/1,491) |
+| **`MMR Top-K (lambda=0.70)`** | 0.9930 | **0.5880** | **0.1446 (+18.3%)** | **48.76% (727/1,491)** |
+
+> *Lưu ý:* `Cat P@5` được giữ làm baseline tham khảo vì có nguy cơ rò rỉ nhãn danh mục khi tên danh mục được đưa vào vector embedding. `MMR Top-K` giữ gần như nguyên vẹn độ phù hợp danh mục (`0.9930`), nhỉnh hơn ở `Price-Tier P@5 (±35%)`, đồng thời **tăng độ đa dạng nội danh sách ILD@5 thêm +18.3%** và **mở rộng độ phủ danh mục lên 727/1,491 sản phẩm**.
 
 ---
 
 ## 📁 Cấu Trúc Thư Mục
 
 ```bash
-DeepSuggest_Elasticsearch/
-├── 📁 backend/                  # Mã nguồn FastAPI service
-│   ├── 📁 app/
+TTTN-DeepSuggest-ElasticSearch/
+├── .github/
+│   └── copilot-instructions.md       # Hướng dẫn kiến trúc & quy ước cho AI assistant
+├── backend/                          # Dịch vụ FastAPI v2.0
+│   ├── app/
 │   │   ├── __init__.py
-│   │   ├── es_client.py         # Elasticsearch client, kNN search & logic giá
-│   │   └── main.py              # Định nghĩa API routes và CORS
-│   ├── Dockerfile               # Docker image tối ưu PyTorch CPU
-│   └── requirements.txt         # Thư viện cho backend
-├── 📁 data/                     # Dữ liệu sản phẩm & vector embedding
-│   ├── mock_products.json       # Dữ liệu sản phẩm sau làm sạch
-│   ├── mock_products_with_embedding.json # Dữ liệu sản phẩm kèm 768-dim vectors
-│   ├── raw_products.xlsx        # File dữ liệu tổng thô
-│   └── raw_products_clean.xlsx  # File dữ liệu chuẩn hóa
-├── 📁 docs/                     # Tài liệu kỹ thuật dự án
-│   └── PRICE_FILTERING_LOGIC.md # Chi tiết logic phân tích regex lọc giá
-├── 📁 frontend/                 # Giao diện người dùng Web
-│   ├── index.html               # Trang hiển thị và thanh tìm kiếm
-│   ├── style.css                # Giao diện responsive hiện đại
-│   └── app.js                   # Logic gọi API, render cards & modal gợi ý
-├── 📁 imgs/                     # Hình ảnh minh họa kiến trúc
-├── 📁 notebook-preprocess/      # Jupyter Notebooks cào và phân tích data
-│   ├── preprocess_for_all.ipynb
-│   ├── read_data.ipynb
+│   │   ├── config.py                 # Quản lý cấu hình qua pydantic-settings (.env)
+│   │   ├── schemas.py                # Pydantic v2 request/response schemas
+│   │   ├── query_parser.py           # Phân tích truy vấn & trích xuất giá tiếng Việt
+│   │   ├── text_utils.py             # Làm sạch nhiễu crawl, trích specs, tách từ pyvi
+│   │   ├── fusion.py                 # RRF, Weighted Linear Fusion, MMR & giải thích
+│   │   ├── reranker.py               # Cross-Encoder reranker tùy chọn
+│   │   ├── es_client.py              # ESClient DI, pre-filtered BM25/kNN & dedup click
+│   │   └── main.py                   # Lifespan, routes, CORS & /health
+│   ├── Dockerfile                    # Docker image tối ưu PyTorch CPU
 │   └── requirements.txt
-├── 📁 scripts/                  # Data ETL pipeline offline
-│   ├── embed_to_json.py         # Sinh vector embedding bằng SentenceTransformer
-│   ├── evaluate_similarity.py   # Đánh giá độ tương đồng vector
-│   ├── import_to_elasticsearch.py # Tạo index HNSW và nạp bulk data vào ES
-│   ├── preprocess_csv.py        # Tiền xử lý, chuẩn hóa UTF-8
+├── data/                             # Dữ liệu sản phẩm & vector cache
+│   ├── mock_products.json            # Danh mục 1,491 sản phẩm sau làm sạch
+│   └── mock_products_with_embedding.json # Sản phẩm kèm vector 768 chiều
+├── docs/
+│   └── PRICE_FILTERING_LOGIC.md      # Chi tiết logic bóc tách giá & pre-filter ES 8.11
+├── eval/                             # Bộ benchmark & ablation study chuẩn IR
+│   ├── benchmark_queries.json        # 60 truy vấn tiếng Việt (4 nhóm)
+│   └── run_benchmark.py              # Runner đánh giá offline & live API
+├── frontend/                         # Giao diện web tĩnh (Vanilla HTML/CSS/JS)
+│   ├── index.html
+│   ├── style.css
+│   └── app.js                        # Hybrid vs Compare Mode, filter chips, XSS-safe
+├── scripts/                          # Pipeline ETL, embedding & import offline
+│   ├── build_dataset.py              # ETL tái lập thay thế notebook thủ công
+│   ├── preprocess_csv.py             # Tiền xử lý CSV/Excel đơn lẻ
+│   ├── embed_to_json.py              # Sinh embedding 768 chiều + MD5 cache thông minh
+│   ├── import_to_elasticsearch.py    # Tạo index vi_search_analyzer, validate & bulk
+│   ├── evaluate_similarity.py        # Đánh giá gợi ý (Price-Tier, ILD, Coverage, MMR)
 │   └── requirements.txt
-├── .env.example                 # Mẫu cấu hình môi trường chuẩn
-├── .gitignore                   # Cấu hình lọc file rác / nhạy cảm
-├── docker-compose.yml           # Khởi chạy Elasticsearch, Kibana, Backend
-├── run_all.py                   # Script tự động hóa toàn bộ quy trình
-└── README.md                    # Tài liệu hướng dẫn sử dụng
+├── tests/                            # Bộ unit test pytest (khi có trong repo)
+├── .env.example                      # Mẫu cấu hình môi trường chuẩn v2.0
+├── docker-compose.yml                # Elasticsearch 8.11.4, Kibana, Backend (port 8001)
+├── run_all.py                        # Orchestrator tự động Docker + Data Pipeline
+└── README.md
 ```
 
 ---
@@ -120,14 +182,11 @@ DeepSuggest_Elasticsearch/
 ## 🚀 Hướng Dẫn Khởi Chạy Nhanh (Quick Start)
 
 ### Yêu Cầu Hệ Thống
-- **Docker Desktop** (bắt buộc phải đang khởi động).
-- **Python 3.10+** (nếu muốn chạy các script import trên máy host).
+- **Docker Desktop** (đang khởi động).
+- **Python 3.10+** (nếu chạy script ETL/import/eval trực tiếp trên máy host).
 
----
-
-### Bước 1: Chuẩn bị cấu hình môi trường
-Tạo file `.env` tại thư mục gốc từ mẫu `.env.example`:
-```bash
+### Bước 1: Tạo file cấu hình `.env`
+```powershell
 # Windows PowerShell:
 Copy-Item .env.example .env
 
@@ -135,61 +194,94 @@ Copy-Item .env.example .env
 cp .env.example .env
 ```
 
-### Bước 2: Khởi động hệ thống Docker
-Khởi chạy cụm Elasticsearch 8.x, Kibana và Backend API:
-```bash
-docker-compose up -d
+### Bước 2: Khởi động cụm Docker
+```powershell
+docker compose up -d --build
 ```
-> *Lần đầu khởi chạy, Docker sẽ build image Backend và tải Elasticsearch. Vui lòng chờ 1-2 phút cho đến khi tất cả container đều `Healthy`/`Started`.*
+*(Nếu máy dùng Compose v1, thay `docker compose` bằng `docker-compose`.)*
+Backend API lắng nghe tại `http://localhost:8001` (ánh xạ `8001:8000` trong container), Elasticsearch tại `http://localhost:9200`, Kibana tại `http://localhost:5601`.
 
-### Bước 3: Nạp dữ liệu vào Elasticsearch
-Dự án đã có sẵn dữ liệu và vector nhúng tại `data/mock_products_with_embedding.json`. Bạn chỉ cần cài thư viện client nhẹ và chạy script nạp:
-```bash
+### Bước 3: Kiểm tra trạng thái sẵn sàng của Backend
+```powershell
+curl http://localhost:8001/health
+```
+
+### Bước 4: Nạp dữ liệu & mapping v2.0 vào Elasticsearch
+```powershell
 pip install elasticsearch==8.11.1 python-dotenv
-python scripts/import_to_elasticsearch.py
+python scripts/import_to_elasticsearch.py --recreate
 ```
-*Màn hình sẽ hiển thị thông báo nạp thành công **1,491 sản phẩm**.*
+> *Cờ `--recreate` xóa và tạo lại index `products` với `vi_search_analyzer`, kiểu `price: double` và `dense_vector` 768 chiều, đồng thời **giữ nguyên** index `click_logs`. Nếu muốn tạo lại embedding tiếng Việt đã làm sạch + tách từ `pyvi` trước khi nạp, hãy chạy `python scripts/embed_to_json.py --force`.*
 
-### Bước 4: Mở giao diện ứng dụng
-- Mở trực tiếp file `frontend/index.html` bằng trình duyệt (hoặc dùng VS Code Live Server / lệnh `python -m http.server 3000 --directory frontend`).
-- Trải nghiệm tìm kiếm sản phẩm, gợi ý tương đồng và bộ lọc giá!
+### Bước 5: Mở giao diện người dùng
+```powershell
+python -m http.server 3000 --directory frontend
+```
+Truy cập `http://localhost:3000` (hoặc mở trực tiếp `frontend/index.html`) để trải nghiệm tìm kiếm **Hybrid Mode**, **Compare Mode**, bộ lọc giá và modal gợi ý MMR.
 
 ---
 
 ## 🤖 Sử Dụng Orchestrator (`run_all.py`)
 
-Nếu bạn muốn một lệnh duy nhất tự động kiểm tra, khởi động Docker, chạy pipeline và nạp dữ liệu:
+Chạy toàn bộ quy trình Docker + Data Pipeline bằng một lệnh duy nhất:
 
-```bash
-python run_all.py
+```powershell
+python run_all.py --wait-backend
 ```
 
-### Các Cờ Tùy Biến (Flags) Hữu Ích:
 | Cờ lệnh | Ý nghĩa |
 |---|---|
-| `--skip-build` | Bỏ qua bước build image nếu image backend đã tồn tại |
-| `--skip-preprocess` | Bỏ qua bước tiền xử lý Excel/CSV thô |
-| `--skip-embed` | Bỏ qua bước tính toán vector embedding (dùng cache có sẵn) |
-| `--force-embed` | Xóa cache và ép tạo lại toàn bộ vector embedding |
-| `--no-docker` | Chỉ chạy data pipeline mà không can thiệp vào Docker |
-| `--stop-after down` | Tự động tắt các container sau khi quy trình hoàn tất |
-| `--prune-docker` | Tự động dọn dẹp các cache/image thừa của Docker |
+| `--skip-build` | Bỏ qua `docker compose build` nếu image đã tồn tại |
+| `--wait-backend` | Chờ `GET /health` của Backend trả về HTTP 200 |
+| `--skip-preprocess` | Bỏ qua bước tiền xử lý CSV/Excel |
+| `--only-preprocess` | Chỉ chạy bước tiền xử lý |
+| `--skip-embed` | Bỏ qua bước tạo vector embedding |
+| `--only-embed` | Chỉ chạy bước tạo vector embedding |
+| `--force-embed` | Xóa cache embedding và ép tính lại toàn bộ |
+| `--no-docker` | Chỉ chạy pipeline dữ liệu, không can thiệp Docker |
+| `--stop-after down` / `down-v` | Tự động tắt container (hoặc kèm volumes) sau khi hoàn tất |
+| `--prune-docker` | Dọn dẹp tài nguyên Docker thừa sau khi chạy |
+| `--timeout-es` / `--timeout-backend` | Thời gian chờ ES / Backend (mặc định `180` giây) |
+
+---
+
+## 🧪 Kiểm Thử, Lint & Đánh Giá
+
+```powershell
+# 1. Chạy unit tests
+pytest -v
+
+# 2. Kiểm tra code style & lint
+ruff check .
+
+# 3. Benchmark tìm kiếm offline nhanh (TF-IDF proxy, không cần ES / GPU)
+python eval/run_benchmark.py --mode offline --fast
+
+# 4. Benchmark tìm kiếm live API (khi Docker đang chạy)
+python eval/run_benchmark.py --mode live --api-url http://localhost:8001
+
+# 5. Đánh giá chất lượng gợi ý & đa dạng hóa MMR (200 sản phẩm phân tầng)
+python scripts/evaluate_similarity.py --offline-json data/mock_products_with_embedding.json --limit 200 --diversify
+```
 
 ---
 
 ## 🔌 Đặc Tả API Endpoints
 
-FastAPI backend được cấu hình tại cổng **8001**:
-* Tài liệu Swagger UI tương tác trực tiếp: 👉 `http://localhost:8001/docs`
+Backend FastAPI chạy tại cổng **8001**:
+* Swagger UI tương tác: `http://localhost:8001/docs`
 
-| Phương Thức | Endpoint | Tham Số Truy Vấn | Mô Tả |
+| Phương Thức | Endpoint | Tham Số Truy Vấn / Body | Mô Tả |
 |:---:|---|---|---|
-| `GET` | `/products` | `page`, `size`, `category` | Phân trang danh sách sản phẩm kèm số lượt đánh giá |
-| `GET` | `/categories` | *(Không)* | Danh sách các danh mục sản phẩm duy nhất |
-| `GET` | `/search-keyword` | `query`, `category`, `price_min`, `price_max` | Tìm kiếm theo từ khóa kết hợp tự động bóc tách khoảng giá |
-| `GET` | `/search-semantic-suggestions` | `query`, `category` | Gợi ý sản phẩm theo ngữ nghĩa câu truy vấn bằng vector kNN |
-| `GET` | `/recommend/{product_doc_id}` | `product_doc_id` *(path)* | Trả về thông tin sản phẩm và **Top 5 sản phẩm tương đồng nhất** |
-| `POST` | `/log-click` | `{ "product_id": "string" }` | Ghi nhận sự kiện click của người dùng để cập nhật rating |
+| `GET` | `/` | *(Không)* | Thông tin metadata API, phiên bản `2.0.0` và đường dẫn `/docs` |
+| `GET` | `/health` | *(Không)* | Kiểm tra trạng thái Elasticsearch, embedding model và reranker (`200` hoặc `503`) |
+| `GET` | `/products` | `category`, `page` (`>=1`), `size` (`1–100`) | Phân trang danh sách sản phẩm kèm `rating_count` |
+| `GET` | `/categories` | *(Không)* | Danh sách danh mục sản phẩm duy nhất (đã sắp xếp) |
+| `GET` | `/search-hybrid` | `query`, `category`, `size` (`1–100`), `price_min`, `price_max`, `fusion` (`rrf` \| `linear`), `alpha` (`0.0–1.0`), `rerank` (`bool`) | Tìm kiếm lai BM25 + HNSW kNN, trả về `parsed_filters`, `fusion_method`, `latency_ms` và nhãn giải thích |
+| `GET` | `/search-keyword` | `query`, `category`, `size` (`1–100`), `price_min`, `price_max` | Tìm kiếm từ khóa BM25 tương thích ngược với pre-filter giá một chiều/hai chiều |
+| `GET` | `/search-semantic-suggestions` | `query`, `category`, `size` (`1–50`), `price_min`, `price_max` | Gợi ý ngữ nghĩa vector kNN với pre-filter trong `knn.filter` |
+| `GET` | `/recommend/{product_doc_id}` | `product_doc_id` *(path)*, `k` (`1–20`), `diversify` (`bool`, mặc định `true`) | Trả về `original_product` (đã loại vector) và Top-`k` gợi ý đa dạng hóa MMR kèm giải thích |
+| `POST` | `/log-click` | `{ "product_id": "string", "client_id": "string \| null" }` | Ghi nhận click vào `click_logs` (`refresh=False`) có chống spam theo cooldown |
 
 ---
 
@@ -197,41 +289,43 @@ FastAPI backend được cấu hình tại cổng **8001**:
 
 | Thành Phần | Công Nghệ / Thư Viện | Vai Trò |
 |---|---|---|
-| **Search Engine** | [Elasticsearch 8.11.4](https://www.elastic.co/) | Lưu trữ inverted index, Dense Vector HNSW kNN Search |
-| **Backend** | [FastAPI](https://fastapi.tiangolo.com/), Uvicorn | Xây dựng RESTful API hiệu năng cao |
-| **Embedding Model** | [BKAI Vietnamese Bi-Encoder](https://huggingface.co/bkai-foundation-models/vietnamese-bi-encoder) | Mô hình Transformer sinh vector 768 chiều cho tiếng Việt |
-| **Deep Learning** | [PyTorch](https://pytorch.org/), [Sentence-Transformers](https://sbert.net/) | Tải mô hình và mã hóa vector embedding |
-| **Data Processing** | Pandas, OpenpyXL, NumPy | Tiền xử lý, lọc nhiễu và làm sạch dữ liệu |
-| **Frontend** | HTML5, CSS3 Modern, Vanilla JavaScript | Giao diện responsive, live search, dynamic modal |
-| **Containerization** | Docker, Docker Compose | Đóng gói và cô lập môi trường chạy ứng dụng |
+| **Search Engine** | [Elasticsearch 8.11.4](https://www.elastic.co/) | Inverted index (`vi_search_analyzer`), HNSW dense vector kNN pre-filter |
+| **Backend** | [FastAPI](https://fastapi.tiangolo.com/), Uvicorn, Pydantic v2, `pydantic-settings` | RESTful API hiệu năng cao, `lifespan`, DI, validation chặt chẽ |
+| **Embedding Model** | [BKAI Vietnamese Bi-Encoder](https://huggingface.co/bkai-foundation-models/vietnamese-bi-encoder) | Transformer sinh vector 768 chiều cho tiếng Việt |
+| **Reranker (Tùy chọn)** | `BAAI/bge-reranker-v2-m3` (`CrossEncoder`) | Stage-2 reranking nâng cao độ chính xác top-K |
+| **Vietnamese NLP** | `pyvi`, custom `text_utils.py`, `query_parser.py` | Làm sạch text, trích key specs, tách từ & bóc tách giá tiếng Việt |
+| **Data Processing** | Pandas, OpenpyXL, NumPy | ETL tái lập (`build_dataset.py`), tính toán MMR & đánh giá IR |
+| **Frontend** | HTML5, CSS3, Vanilla JavaScript | Hybrid/Compare UI, filter chips, XSS-safe rendering |
+| **Containerization** | Docker, Docker Compose | Cô lập dịch vụ ES, Kibana và FastAPI CPU-optimized |
 
 ---
 
 ## 📚 Tài Liệu Kỹ Thuật Bổ Sung
 
-* 💰 **[Logic Nhận Diện & Trích Xuất Bộ Lọc Giá (docs/PRICE_FILTERING_LOGIC.md)](docs/PRICE_FILTERING_LOGIC.md):** Giải thích chi tiết các mẫu biểu thức chính quy (Regex) dùng để nhận diện các dạng phát biểu giá tiền trong tiếng Việt.
+* 💰 **[Logic Nhận Diện, Làm Sạch & Pre-Filter Giá Tiếng Việt (docs/PRICE_FILTERING_LOGIC.md)](docs/PRICE_FILTERING_LOGIC.md):** Đặc tả chi tiết 4 tầng ưu tiên trong `query_parser.py`, quy tắc chống nhầm thông số phần cứng, ngữ nghĩa `merge_price_bounds` và pre-filter gốc trên Elasticsearch 8.11.
+* 🤖 **[Hướng Dẫn Kiến Trúc & Quy Ước (.github/copilot-instructions.md)](.github/copilot-instructions.md):** Tóm tắt nhanh cho lập trình viên và AI coding assistants.
 
 ---
 
 ## 🛠️ Lệnh Tiện Ích
 
-**1. Kiểm tra trạng thái Elasticsearch:**
-```bash
+```powershell
+# Kiểm tra cluster Elasticsearch
 curl http://localhost:9200/_cluster/health?pretty
-```
 
-**2. Xóa index để nạp lại dữ liệu sạch:**
-```bash
-docker-compose exec elasticsearch curl -X DELETE "localhost:9200/products,click_logs"
-```
+# Kiểm tra danh sách index
+curl "http://localhost:9200/_cat/indices?v"
 
-**3. Xem log thời gian thực của backend:**
-```bash
-docker-compose logs -f backend
+# Xem log thời gian thực của backend
+docker compose logs -f backend
 ```
 
 ---
 
+## 👤 Tác Giả & Bảo Trì
+
+* **Nguyễn Văn Nhi** — [GitHub Repository (`TTTN-DeepSuggest-ElasticSearch`)](https://github.com/nguyenvannhi242/TTTN-DeepSuggest-ElasticSearch)
+
 <p align="center">
-  Phát triển với ❤️ cho bài toán tìm kiếm ngữ nghĩa và gợi ý sản phẩm tiếng Việt.
+  DeepSuggest v2.0 — Tìm kiếm lai & gợi ý sản phẩm tiếng Việt trên Elasticsearch 8.x.
 </p>
