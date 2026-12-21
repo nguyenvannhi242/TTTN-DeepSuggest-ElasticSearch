@@ -143,8 +143,13 @@ class ESClient:
         price_min: int | None,
         price_max: int | None,
         brand_filter: str | None = None,
+        ram_gb: int | None = None,
+        storage_gb: int | None = None,
+        has_inverter: bool | None = None,
+        min_screen_inch: float | None = None,
+        max_screen_inch: float | None = None,
     ) -> list[dict[str, Any]]:
-        """Build Elasticsearch ``bool.filter`` clauses for category, brand, and VND price range."""
+        """Build Elasticsearch ``bool.filter`` clauses for category, brand, price, and hardware facets."""
         filters: list[dict[str, Any]] = []
         if category_filter and category_filter.strip():
             filters.append({"term": {"category": category_filter.strip()}})
@@ -159,6 +164,23 @@ class ESClient:
             range_spec["lte"] = int(price_max)
         if range_spec:
             filters.append({"range": {"price": range_spec}})
+
+        if ram_gb is not None:
+            filters.append({"term": {"ram_gb": int(ram_gb)}})
+
+        if storage_gb is not None:
+            filters.append({"term": {"storage_gb": int(storage_gb)}})
+
+        if has_inverter is not None:
+            filters.append({"term": {"has_inverter": bool(has_inverter)}})
+
+        screen_range: dict[str, float] = {}
+        if min_screen_inch is not None:
+            screen_range["gte"] = float(min_screen_inch)
+        if max_screen_inch is not None:
+            screen_range["lte"] = float(max_screen_inch)
+        if screen_range:
+            filters.append({"range": {"screen_inch": screen_range}})
 
         return filters
 
@@ -535,6 +557,11 @@ class ESClient:
         rerank: bool = False,
         brand_filter: str | None = None,
         sort_by: str = "relevance",
+        ram_gb: int | None = None,
+        storage_gb: int | None = None,
+        has_inverter: bool | None = None,
+        min_screen_inch: float | None = None,
+        max_screen_inch: float | None = None,
     ) -> dict[str, Any]:
         """Execute hybrid BM25 + kNN retrieval with RRF/linear fusion, sorting, and optional rerank."""
         t0 = time.perf_counter()
@@ -546,6 +573,11 @@ class ESClient:
             price_min,
             price_max,
             brand_filter=brand_filter,
+            ram_gb=ram_gb,
+            storage_gb=storage_gb,
+            has_inverter=has_inverter,
+            min_screen_inch=min_screen_inch,
+            max_screen_inch=max_screen_inch,
         )
 
         parsed_filters = {
@@ -789,6 +821,11 @@ class ESClient:
         page: int = 1,
         size: int = 20,
         brand_filter: str | None = None,
+        ram_gb: int | None = None,
+        storage_gb: int | None = None,
+        has_inverter: bool | None = None,
+        min_screen_inch: float | None = None,
+        max_screen_inch: float | None = None,
     ) -> dict[str, Any]:
         """Return a paginated list of products with click-count ratings merged."""
         try:
@@ -798,6 +835,11 @@ class ESClient:
                 None,
                 None,
                 brand_filter=brand_filter,
+                ram_gb=ram_gb,
+                storage_gb=storage_gb,
+                has_inverter=has_inverter,
+                min_screen_inch=min_screen_inch,
+                max_screen_inch=max_screen_inch,
             )
             query: dict[str, Any] = (
                 {"bool": {"filter": filters}} if filters else {"match_all": {}}
@@ -877,7 +919,7 @@ class ESClient:
         try:
             body: dict[str, Any] = {
                 "size": 0,
-                "aggs": {"unique_brands": {"terms": {"field": "brand", "size": 100}}},
+                "aggs": {"unique_brands": {"terms": {"field": "brand", "size": 200}}},
             }
             if category_filter and category_filter.strip():
                 body["query"] = {"term": {"category": category_filter.strip()}}
@@ -898,6 +940,57 @@ class ESClient:
         except Exception as exc:
             logger.error("Failed to fetch brands: %s", exc)
             return []
+
+    def get_facets(
+        self,
+        index_name: str | None = None,
+        category_filter: str | None = None,
+        brand_filter: str | None = None,
+    ) -> dict[str, Any]:
+        """Return available structured facet values (ram_gb, storage_gb, has_inverter)."""
+        target_index = index_name or self.product_index
+        try:
+            filters = self._build_es_filters(
+                category_filter,
+                None,
+                None,
+                brand_filter=brand_filter,
+            )
+            body: dict[str, Any] = {
+                "size": 0,
+                "aggs": {
+                    "ram_gb": {"terms": {"field": "ram_gb", "size": 30}},
+                    "storage_gb": {"terms": {"field": "storage_gb", "size": 30}},
+                    "has_inverter": {"terms": {"field": "has_inverter", "size": 5}},
+                },
+            }
+            if filters:
+                body["query"] = {"bool": {"filter": filters}}
+            res = self.client.search(
+                index=target_index,
+                body=body,
+                request_timeout=self.settings.es_request_timeout,
+            )
+            aggs = res.get("aggregations", {})
+            ram_vals = sorted(
+                int(b["key"]) for b in aggs.get("ram_gb", {}).get("buckets", []) if b.get("key") is not None
+            )
+            storage_vals = sorted(
+                int(b["key"]) for b in aggs.get("storage_gb", {}).get("buckets", []) if b.get("key") is not None
+            )
+            inv_buckets = aggs.get("has_inverter", {}).get("buckets", [])
+            has_inv = any(
+                b.get("key") in (True, 1, "true") or b.get("key_as_string") == "true"
+                for b in inv_buckets
+            )
+            return {
+                "ram_gb": ram_vals,
+                "storage_gb": storage_vals,
+                "has_inverter_available": has_inv,
+            }
+        except Exception as exc:
+            logger.error("Failed to fetch facets: %s", exc)
+            return {"ram_gb": [], "storage_gb": [], "has_inverter_available": False}
 
     def autocomplete_suggest(
         self,

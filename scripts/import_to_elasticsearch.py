@@ -45,6 +45,10 @@ VI_SYNONYMS: list[str] = [
     "card do hoa, vga, gpu",
     "may lanh, dieu hoa",
     "may tinh bang, tablet",
+    "ban phim, keyboard",
+    "o cung ssd, ssd",
+    "bo nho ram, ram",
+    "adapter sac, cu sac, bo sac",
 ]
 # ---------------------------------
 
@@ -139,6 +143,10 @@ def get_es_product_mapping(vector_dim: int = VECTOR_DIM) -> dict[str, Any]:
             },
             "price": {"type": "double"},
             "price_suspect": {"type": "boolean"},
+            "ram_gb": {"type": "integer"},
+            "storage_gb": {"type": "integer"},
+            "screen_inch": {"type": "float"},
+            "has_inverter": {"type": "boolean"},
             "image_url": {"type": "keyword", "index": False},
             "data_hash": {"type": "keyword", "index": False},
             "product_embedding": {

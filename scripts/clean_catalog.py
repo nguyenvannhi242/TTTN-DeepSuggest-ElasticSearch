@@ -34,6 +34,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.app.brand_extractor import UNKNOWN_BRAND, extract_brand  # noqa: E402
+from backend.app.spec_extractor import extract_specs  # noqa: E402
 
 PC_CATEGORY_CANONICAL = "PC - Máy tính chơi game, Làm việc"
 PC_SUSPECT_PLACEHOLDER_PRICE = 25_680_000
@@ -382,6 +383,10 @@ def clean_catalog(
             "category": category,
             "brand": "",
             "price_suspect": is_price_suspect(price, category),
+            "ram_gb": None,
+            "storage_gb": None,
+            "screen_inch": None,
+            "has_inverter": None,
             "description": description,
         }
         # Preserve any unexpected extra fields (e.g. embedding) without dropping them.
@@ -390,6 +395,8 @@ def clean_catalog(
                 record[key] = value
 
         record["brand"] = extract_brand(record)
+        specs = extract_specs(record)
+        record.update(specs)
         cleaned.append(record)
 
     return cleaned, removed_ids, mouse_shifts_fixed

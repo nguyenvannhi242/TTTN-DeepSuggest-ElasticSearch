@@ -115,8 +115,9 @@ def test_extract_brand_unknown_returns_khac() -> None:
 def test_sample_products_full_brand_coverage_and_price_suspect(
     sample_products: list[dict[str, Any]],
 ) -> None:
-    """All 50 sample products have non-empty known brands and boolean price_suspect flags."""
-    assert len(sample_products) == 50
+    """All sample products across all categories have known brands and boolean price_suspect flags."""
+    assert len(sample_products) >= 50
+    assert len({item.get("category") for item in sample_products}) >= 10
     for item in sample_products:
         brand = item.get("brand")
         assert isinstance(brand, str) and brand.strip(), f"Missing brand on id={item.get('id')}"

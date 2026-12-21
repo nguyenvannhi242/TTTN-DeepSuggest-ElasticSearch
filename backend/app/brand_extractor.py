@@ -29,6 +29,11 @@ _PLACEHOLDER_BRANDS = {
     "chưa xác định",
     "n/a",
     "none",
+    "khác",
+    "no vendor",
+    "ssd.dauco",
+    "ramlt",
+    "rampc.cao",
 }
 
 # Canonical brand display name -> regex aliases (word-boundary matched).
@@ -98,7 +103,9 @@ _BRAND_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Keychron", (r"keychron",)),
     ("Akko", (r"akko",)),
     ("Xmobile", (r"xmobile",)),
-    ("AVA+", (r"ava\+",)),
+    ("AVA+", (r"ava\+", r"ava")),
+    ("Aukey", (r"aukey",)),
+    ("Mazer", (r"mazer",)),
     ("Energizer", (r"energizer",)),
     ("Belkin", (r"belkin",)),
     ("Innostyle", (r"innostyle",)),
@@ -143,6 +150,25 @@ _BRAND_ALIASES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("AMD", (r"amd",)),
     ("Intel", (r"intel",)),
     ("TTG", (r"ttg",)),
+    # Storage & Memory (SSD / RAM)
+    ("Kingston", (r"kingston", r"fury\s*beast")),
+    ("Crucial", (r"crucial",)),
+    ("WD", (r"western\s*digital", r"western\s*(?:black|blue|green|red)", r"wd")),
+    ("Kioxia", (r"kioxia",)),
+    ("ADATA", (r"adata",)),
+    ("Lexar", (r"lexar",)),
+    ("SSTC", (r"sstc",)),
+    ("Hiksemi", (r"hiksemi",)),
+    ("Patriot", (r"patriot",)),
+    ("NeoForza", (r"neoforza",)),
+    ("GeIL", (r"geil",)),
+    ("TeamGroup", (r"teamgroup", r"team\s*group", r"t[\s-]*force")),
+    ("Kingmax", (r"kingmax",)),
+    ("KingSpec", (r"kingspec",)),
+    ("Kingbank", (r"kingbank",)),
+    ("Silicon Power", (r"silicon\s*power",)),
+    ("BIWIN", (r"biwin",)),
+    ("Simorchip", (r"simorchip",)),
 )
 
 

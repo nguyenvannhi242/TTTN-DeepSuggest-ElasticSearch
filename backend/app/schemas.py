@@ -105,3 +105,11 @@ class HealthResponse(BaseModel):
     reranker: bool
     index_name: str
     model_name: str
+
+
+class FacetsResponse(BaseModel):
+    """Available structured attribute facet options for filtering."""
+
+    ram_gb: list[int] = Field(default_factory=list)
+    storage_gb: list[int] = Field(default_factory=list)
+    has_inverter_available: bool = False

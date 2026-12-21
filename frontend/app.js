@@ -315,6 +315,23 @@ function createProductCardHTML(rawItem, variant = 'default') {
     const brandBadgeHTML = rawBrand
         ? `<span class="brand" title="Hãng sản xuất: ${escapeHtml(rawBrand)}">${escapeHtml(rawBrand)}</span>`
         : '';
+    const specBadges = [];
+    if (typeof product.ram_gb === 'number' && Number.isFinite(product.ram_gb) && product.ram_gb > 0) {
+        specBadges.push(`<span class="brand" title="Bộ nhớ RAM">${escapeHtml(product.ram_gb)}GB RAM</span>`);
+    }
+    if (typeof product.storage_gb === 'number' && Number.isFinite(product.storage_gb) && product.storage_gb > 0) {
+        const storageLabel = product.storage_gb >= 1024 && product.storage_gb % 1024 === 0
+            ? `${product.storage_gb / 1024}TB`
+            : `${product.storage_gb}GB`;
+        specBadges.push(`<span class="brand" title="Dung lượng lưu trữ">${escapeHtml(storageLabel)}</span>`);
+    }
+    if (typeof product.screen_inch === 'number' && Number.isFinite(product.screen_inch) && product.screen_inch > 0) {
+        specBadges.push(`<span class="brand" title="Kích thước màn hình">${escapeHtml(product.screen_inch)}&quot;</span>`);
+    }
+    if (product.has_inverter === true) {
+        specBadges.push(`<span class="brand" title="Công nghệ tiết kiệm điện Inverter">Inverter</span>`);
+    }
+    const specBadgesHTML = specBadges.join('');
     const hasPositivePrice = typeof product.price === 'number' && Number.isFinite(product.price) && product.price > 0;
     const priceSuspectHTML = product.price_suspect === true && hasPositivePrice
         ? `<span class="price-suspect-tag" title="Giá thu thập có thể chỉ mang tính tham khảo">Giá tham khảo</span>`
@@ -375,6 +392,7 @@ function createProductCardHTML(rawItem, variant = 'default') {
                 <div class="card-badges">
                     <span class="category">${safeCategory}</span>
                     ${brandBadgeHTML}
+                    ${specBadgesHTML}
                 </div>
                 ${explainHTML}
                 ${createPopularityHTML(ratingCount, true)}

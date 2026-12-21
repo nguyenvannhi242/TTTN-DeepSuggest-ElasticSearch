@@ -14,6 +14,7 @@ from .config import get_settings
 from .es_client import ESClient
 from .schemas import (
     ClickLogRequest,
+    FacetsResponse,
     HealthResponse,
     HybridSearchResponse,
     RecommendationResponse,
@@ -151,6 +152,11 @@ def hybrid_search_endpoint(
     alpha: float | None = Query(None, ge=0.0, le=1.0),
     rerank: bool = Query(False),
     sort_by: Literal["relevance", "price_asc", "price_desc", "popular"] = Query("relevance"),
+    ram_gb: int | None = Query(None, ge=1),
+    storage_gb: int | None = Query(None, ge=1),
+    has_inverter: bool | None = Query(None),
+    min_screen_inch: float | None = Query(None, ge=1.0),
+    max_screen_inch: float | None = Query(None, ge=1.0),
 ) -> dict[str, Any]:
     """Execute hybrid BM25 + kNN search with Vietnamese NLP price extraction."""
     try:
@@ -166,6 +172,11 @@ def hybrid_search_endpoint(
             rerank=rerank,
             brand_filter=brand,
             sort_by=sort_by,
+            ram_gb=ram_gb,
+            storage_gb=storage_gb,
+            has_inverter=has_inverter,
+            min_screen_inch=min_screen_inch,
+            max_screen_inch=max_screen_inch,
         )
     except Exception as exc:
         logger.error("Hybrid search error: %s", exc)
@@ -265,10 +276,15 @@ def get_products(
     es: ESClientDep,
     category: str | None = Query(None),
     brand: str | None = Query(None),
+    ram_gb: int | None = Query(None, ge=1),
+    storage_gb: int | None = Query(None, ge=1),
+    has_inverter: bool | None = Query(None),
+    min_screen_inch: float | None = Query(None, ge=1.0),
+    max_screen_inch: float | None = Query(None, ge=1.0),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
 ) -> dict[str, Any]:
-    """Return paginated catalog products optionally filtered by category and brand."""
+    """Return paginated catalog products optionally filtered by category, brand, and specs."""
     try:
         result_dict = es.search_products(
             index_name=es.settings.index_name,
@@ -276,6 +292,11 @@ def get_products(
             page=page,
             size=size,
             brand_filter=brand,
+            ram_gb=ram_gb,
+            storage_gb=storage_gb,
+            has_inverter=has_inverter,
+            min_screen_inch=min_screen_inch,
+            max_screen_inch=max_screen_inch,
         )
         return {"page": page, "size": size, **result_dict}
     except Exception as exc:
@@ -343,3 +364,17 @@ def get_brands(
 ) -> list[str]:
     """Return a sorted list of unique product brands."""
     return es.get_brands(index_name=es.settings.index_name, category_filter=category)
+
+
+@app.get("/facets", response_model=FacetsResponse, tags=["Products"])
+def get_facets(
+    es: ESClientDep,
+    category: str | None = Query(None),
+    brand: str | None = Query(None),
+) -> dict[str, Any]:
+    """Return available structured hardware facet options (RAM, storage, Inverter)."""
+    return es.get_facets(
+        index_name=es.settings.index_name,
+        category_filter=category,
+        brand_filter=brand,
+    )
