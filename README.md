@@ -112,23 +112,26 @@ Bộ truy vấn `eval/benchmark_queries.json` bao gồm **4 nhóm**: `exact_keyw
 
 > **Nhận xét:** Chỉ riêng việc bổ sung **bỏ dấu tiếng Việt (`asciifolding`) + NLP price pre-filter** đã nâng `BM25` từ `P@5 = 0.6267` lên `0.8667` và **Price Compliance từ `66.7%` lên `100.0%`**. Hợp nhất **`Hybrid RRF (k=60)`** đạt kết quả tốt nhất trên toàn bộ các chỉ số IR (`P@5 = 0.9067`, `MRR@5 = 0.9325`, `nDCG@5 = 0.8431`).
 
-#### b) Full Offline Bi-Encoder Ablation (vector `vietnamese-bi-encoder` hiện có chưa tách từ)
+#### b) Full Offline Bi-Encoder Ablation (`vietnamese-bi-encoder` — So sánh Trước vs. Sau làm sạch dữ liệu)
 
-| Phương pháp | P@5 | MRR@5 | nDCG@5 | Price Compl. | Latency p50 |
-|---|---:|---:|---:|---:|---:|
-| `Dense Cosine (vietnamese-bi-encoder)` | 0.7433 | 0.8333 | 0.6639 | 100.0% | 38.98 ms |
-| `Hybrid Linear (alpha=0.50)` | 0.8433 | 0.8728 | 0.7617 | 100.0% | 41.79 ms |
+| Phương pháp (1,487 SP sạch) | P@5 | R@5 | MRR@5 | nDCG@5 | Price Compl. | Latency p50 |
+|---|---:|---:|---:|---:|---:|---:|
+| `Dense Cosine` *(trước làm sạch)* | 0.7433 | 0.1823 | 0.8333 | 0.6639 | 100.0% | 38.98 ms |
+| `Dense Cosine` *(sau làm sạch)* | **0.7533** | **0.1926** | **0.8339** | **0.6704** | 100.0% | 39.61 ms |
+| `Hybrid RRF (k=60)` *(trước → sau)* | 0.8167 → **0.8433** | 0.2039 → **0.2298** | 0.8792 → **0.9139** | 0.7477 → **0.7691** | 100.0% | 47.12 ms |
+| `Hybrid Linear (α=0.50)` *(trước → sau)* | 0.8433 → **0.8767** | 0.2245 → **0.2396** | 0.8728 → **0.9125** | 0.7617 → **0.7842** | 100.0% | 36.18 ms |
 
-> **Phát hiện quan trọng:** Vector cache cũ được nhúng khi chưa làm sạch nhiễu crawl và chưa tách từ tiếng Việt (`pyvi`), khiến `Dense Cosine` đơn lẻ chỉ đạt `P@5 = 0.7433`. Khi hợp nhất với BM25 tiếng Việt (`Hybrid Linear`), chất lượng tăng mạnh lên `P@5 = 0.8433` và `nDCG@5 = 0.7617` (+0.0978). Để tối đa hóa chất lượng ngữ nghĩa, nên chạy lại `python scripts/embed_to_json.py --force` với `text_utils` + `pyvi` rồi nạp lại vào ES bằng `--recreate`.
+> **Phát hiện quan trọng:** Làm sạch nhiễu crawl (`clean_catalog.py` + `text_utils.py` hỗ trợ cả `;` và `|`/`::`) và tái tạo embedding giúp **giảm 50% hiện tượng co cụm vector (`cos > 0.99`: `106 → 53`; `cos > 0.999`: `18 → 4`)**, tăng mạnh `Hybrid Linear` (**P@5 +0.0334**, **MRR@5 +0.0397**, **nDCG@5 +0.0225**) và tăng `Dense Cosine` ở nhóm không dấu/sai chính tả (`0.4896 → 0.5304`).
 
 ### 2. Recommendation Quality (200 sản phẩm phân tầng / 10 danh mục, `K=5`)
 
 | Phương pháp | Cat P@5 *(baseline)* | Price-Tier P@5 (±35%) | ILD@5 (Đa dạng) | Catalog Coverage |
 |---|---:|---:|---:|---:|
-| `Cosine Top-K` | 0.9950 | 0.5840 | 0.1222 | 46.81% (698/1,491) |
-| **`MMR Top-K (lambda=0.70)`** | 0.9930 | **0.5880** | **0.1446 (+18.3%)** | **48.76% (727/1,491)** |
+| `Cosine Top-K` *(trước làm sạch)* | 0.9950 | 0.5840 | 0.1222 | 46.81% (698/1,491) |
+| `Cosine Top-K` *(sau làm sạch)* | **0.9960** | 0.5788 | **0.1437 (+17.6%)** | **47.41% (705/1,487)** |
+| **`MMR Top-K (lambda=0.70)` *(sau làm sạch)*** | 0.9950 | **0.5879** | **0.1755 (+43.6% vs gốc)** | **48.96% (728/1,487)** |
 
-> *Lưu ý:* `Cat P@5` được giữ làm baseline tham khảo vì có nguy cơ rò rỉ nhãn danh mục khi tên danh mục được đưa vào vector embedding. `MMR Top-K` giữ gần như nguyên vẹn độ phù hợp danh mục (`0.9930`), nhỉnh hơn ở `Price-Tier P@5 (±35%)`, đồng thời **tăng độ đa dạng nội danh sách ILD@5 thêm +18.3%** và **mở rộng độ phủ danh mục lên 727/1,491 sản phẩm**.
+> *Lưu ý:* `Cat P@5` được giữ làm baseline tham khảo vì có nguy cơ rò rỉ nhãn danh mục khi tên danh mục được đưa vào vector embedding. Kết hợp **làm sạch dữ liệu + MMR Top-K** giúp **tăng độ đa dạng nội danh sách ILD@5 từ `0.1222` lên `0.1755` (+43.6%)** và **mở rộng độ phủ danh mục lên 728/1,487 sản phẩm**.
 
 ---
 
@@ -144,16 +147,18 @@ TTTN-DeepSuggest-ElasticSearch/
 │   │   ├── config.py                 # Quản lý cấu hình qua pydantic-settings (.env)
 │   │   ├── schemas.py                # Pydantic v2 request/response schemas
 │   │   ├── query_parser.py           # Phân tích truy vấn & trích xuất giá tiếng Việt
+│   │   ├── brand_extractor.py        # Trích xuất thương hiệu chuẩn hóa (phủ 100% catalog)
 │   │   ├── text_utils.py             # Làm sạch nhiễu crawl, trích specs, tách từ pyvi
 │   │   ├── fusion.py                 # RRF, Weighted Linear Fusion, MMR & giải thích
 │   │   ├── reranker.py               # Cross-Encoder reranker tùy chọn
-│   │   ├── es_client.py              # ESClient DI, pre-filtered BM25/kNN & dedup click
+│   │   ├── es_client.py              # ESClient DI, pre-filtered BM25/kNN, facets & suggest
 │   │   └── main.py                   # Lifespan, routes, CORS & /health
 │   ├── Dockerfile                    # Docker image tối ưu PyTorch CPU
 │   └── requirements.txt
 ├── data/                             # Dữ liệu sản phẩm & vector cache
-│   ├── mock_products.json            # Danh mục 1,491 sản phẩm sau làm sạch
-│   └── mock_products_with_embedding.json # Sản phẩm kèm vector 768 chiều
+│   ├── mock_products.json            # Danh mục 1,487 sản phẩm đã làm sạch & gán brand
+│   ├── mock_products_with_embedding.json # Sản phẩm kèm vector 768 chiều sạch
+│   └── sample_products.json          # Mẫu phân tầng 50 SP (10 danh mục) cho CI/test
 ├── docs/
 │   └── PRICE_FILTERING_LOGIC.md      # Chi tiết logic bóc tách giá & pre-filter ES 8.11
 ├── eval/                             # Bộ benchmark & ablation study chuẩn IR
@@ -162,15 +167,17 @@ TTTN-DeepSuggest-ElasticSearch/
 ├── frontend/                         # Giao diện web tĩnh (Vanilla HTML/CSS/JS)
 │   ├── index.html
 │   ├── style.css
-│   └── app.js                        # Hybrid vs Compare Mode, filter chips, XSS-safe
+│   └── app.js                        # Hybrid/Compare, facets, sort, autocomplete, XSS-safe
 ├── scripts/                          # Pipeline ETL, embedding & import offline
 │   ├── build_dataset.py              # ETL tái lập thay thế notebook thủ công
+│   ├── clean_catalog.py              # Làm sạch catalog, khử trùng lặp, gán brand/price_suspect
 │   ├── preprocess_csv.py             # Tiền xử lý CSV/Excel đơn lẻ
 │   ├── embed_to_json.py              # Sinh embedding 768 chiều + MD5 cache thông minh
-│   ├── import_to_elasticsearch.py    # Tạo index vi_search_analyzer, validate & bulk
+│   ├── import_to_elasticsearch.py    # Tạo index vi_search/vi_autocomplete, validate & bulk
 │   ├── evaluate_similarity.py        # Đánh giá gợi ý (Price-Tier, ILD, Coverage, MMR)
+│   ├── e2e_smoke_test.py             # 18 kiểm thử live E2E thuần stdlib
 │   └── requirements.txt
-├── tests/                            # Bộ unit test pytest (khi có trong repo)
+├── tests/                            # 137 unit tests pytest (offline, zero ES dep)
 ├── .env.example                      # Mẫu cấu hình môi trường chuẩn v2.0
 ├── docker-compose.yml                # Elasticsearch 8.11.4, Kibana, Backend (port 8001)
 ├── run_all.py                        # Orchestrator tự động Docker + Data Pipeline
@@ -262,6 +269,9 @@ python eval/run_benchmark.py --mode live --api-url http://localhost:8001
 
 # 5. Đánh giá chất lượng gợi ý & đa dạng hóa MMR (200 sản phẩm phân tầng)
 python scripts/evaluate_similarity.py --offline-json data/mock_products_with_embedding.json --limit 200 --diversify
+
+# 6. Kiểm thử live E2E toàn hệ thống (18 checks, chạy khi Docker đang mở)
+python scripts/e2e_smoke_test.py --api-url http://localhost:8001 --es-url http://localhost:9200
 ```
 
 ---
@@ -275,11 +285,13 @@ Backend FastAPI chạy tại cổng **8001**:
 |:---:|---|---|---|
 | `GET` | `/` | *(Không)* | Thông tin metadata API, phiên bản `2.0.0` và đường dẫn `/docs` |
 | `GET` | `/health` | *(Không)* | Kiểm tra trạng thái Elasticsearch, embedding model và reranker (`200` hoặc `503`) |
-| `GET` | `/products` | `category`, `page` (`>=1`), `size` (`1–100`) | Phân trang danh sách sản phẩm kèm `rating_count` |
+| `GET` | `/products` | `category`, `brand`, `page` (`>=1`), `size` (`1–100`) | Phân trang danh sách sản phẩm kèm `rating_count` |
 | `GET` | `/categories` | *(Không)* | Danh sách danh mục sản phẩm duy nhất (đã sắp xếp) |
-| `GET` | `/search-hybrid` | `query`, `category`, `size` (`1–100`), `price_min`, `price_max`, `fusion` (`rrf` \| `linear`), `alpha` (`0.0–1.0`), `rerank` (`bool`) | Tìm kiếm lai BM25 + HNSW kNN, trả về `parsed_filters`, `fusion_method`, `latency_ms` và nhãn giải thích |
-| `GET` | `/search-keyword` | `query`, `category`, `size` (`1–100`), `price_min`, `price_max` | Tìm kiếm từ khóa BM25 tương thích ngược với pre-filter giá một chiều/hai chiều |
-| `GET` | `/search-semantic-suggestions` | `query`, `category`, `size` (`1–50`), `price_min`, `price_max` | Gợi ý ngữ nghĩa vector kNN với pre-filter trong `knn.filter` |
+| `GET` | `/brands` | `category` *(tùy chọn)* | Danh sách thương hiệu duy nhất (có thể lọc theo danh mục) |
+| `GET` | `/suggest` | `q`, `category`, `size` (`1–20`) | Gợi ý autocomplete thời gian thực dùng `vi_autocomplete_analyzer` |
+| `GET` | `/search-hybrid` | `query`, `category`, `brand`, `sort_by` (`relevance` \| `price_asc` \| `price_desc` \| `popular`), `size` (`1–100`), `price_min`, `price_max`, `fusion` (`rrf` \| `linear`), `alpha` (`0.0–1.0`), `rerank` (`bool`) | Tìm kiếm lai BM25 + HNSW kNN, trả về `parsed_filters`, `fusion_method`, `latency_ms` và nhãn giải thích |
+| `GET` | `/search-keyword` | `query`, `category`, `brand`, `size` (`1–100`), `price_min`, `price_max` | Tìm kiếm từ khóa BM25 tương thích ngược với pre-filter giá một chiều/hai chiều |
+| `GET` | `/search-semantic-suggestions` | `query`, `category`, `brand`, `size` (`1–50`), `price_min`, `price_max` | Gợi ý ngữ nghĩa vector kNN với pre-filter trong `knn.filter` |
 | `GET` | `/recommend/{product_doc_id}` | `product_doc_id` *(path)*, `k` (`1–20`), `diversify` (`bool`, mặc định `true`) | Trả về `original_product` (đã loại vector) và Top-`k` gợi ý đa dạng hóa MMR kèm giải thích |
 | `POST` | `/log-click` | `{ "product_id": "string", "client_id": "string \| null" }` | Ghi nhận click vào `click_logs` (`refresh=False`) có chống spam theo cooldown |
 
