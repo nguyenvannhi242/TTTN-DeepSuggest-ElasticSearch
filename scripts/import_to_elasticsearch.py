@@ -51,7 +51,7 @@ VI_SYNONYMS: list[str] = [
 
 
 def get_es_product_settings() -> dict[str, Any]:
-    """Return Elasticsearch index settings with Vietnamese search analyzer and synonyms."""
+    """Return Elasticsearch index settings with Vietnamese search and autocomplete analyzers."""
     return {
         "analysis": {
             "filter": {
@@ -59,14 +59,29 @@ def get_es_product_settings() -> dict[str, Any]:
                     "type": "synonym",
                     "lenient": True,
                     "synonyms": list(VI_SYNONYMS),
-                }
+                },
+                "vi_edge_ngram": {
+                    "type": "edge_ngram",
+                    "min_gram": 2,
+                    "max_gram": 20,
+                },
             },
             "analyzer": {
                 "vi_search_analyzer": {
                     "type": "custom",
                     "tokenizer": "standard",
                     "filter": ["lowercase", "asciifolding", "vi_synonyms"],
-                }
+                },
+                "vi_autocomplete_analyzer": {
+                    "type": "custom",
+                    "tokenizer": "standard",
+                    "filter": ["lowercase", "asciifolding", "vi_edge_ngram"],
+                },
+                "vi_autocomplete_search_analyzer": {
+                    "type": "custom",
+                    "tokenizer": "standard",
+                    "filter": ["lowercase", "asciifolding"],
+                },
             },
         }
     }
@@ -84,7 +99,12 @@ def get_es_product_mapping(vector_dim: int = VECTOR_DIM) -> dict[str, Any]:
                     "keyword": {
                         "type": "keyword",
                         "ignore_above": 256,
-                    }
+                    },
+                    "autocomplete": {
+                        "type": "text",
+                        "analyzer": "vi_autocomplete_analyzer",
+                        "search_analyzer": "vi_autocomplete_search_analyzer",
+                    },
                 },
             },
             "description": {
@@ -92,7 +112,9 @@ def get_es_product_mapping(vector_dim: int = VECTOR_DIM) -> dict[str, Any]:
                 "analyzer": "vi_search_analyzer",
             },
             "category": {"type": "keyword"},
+            "brand": {"type": "keyword"},
             "price": {"type": "double"},
+            "price_suspect": {"type": "boolean"},
             "image_url": {"type": "keyword", "index": False},
             "data_hash": {"type": "keyword", "index": False},
             "product_embedding": {

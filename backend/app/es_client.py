@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import threading
 import time
 from datetime import UTC, datetime
@@ -141,11 +142,15 @@ class ESClient:
         category_filter: str | None,
         price_min: int | None,
         price_max: int | None,
+        brand_filter: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Build Elasticsearch ``bool.filter`` clauses for category and VND price range."""
+        """Build Elasticsearch ``bool.filter`` clauses for category, brand, and VND price range."""
         filters: list[dict[str, Any]] = []
         if category_filter and category_filter.strip():
             filters.append({"term": {"category": category_filter.strip()}})
+
+        if brand_filter and brand_filter.strip():
+            filters.append({"term": {"brand": brand_filter.strip()}})
 
         range_spec: dict[str, int] = {}
         if price_min is not None:
@@ -156,6 +161,57 @@ class ESClient:
             filters.append({"range": {"price": range_spec}})
 
         return filters
+
+    @staticmethod
+    def _valid_positive_price(hit: dict[str, Any]) -> float | None:
+        """Extract a finite positive numeric price from a nested hybrid hit, else None."""
+        raw_price = (hit.get("product") or {}).get("price")
+        if raw_price is None or isinstance(raw_price, bool):
+            return None
+        try:
+            value = float(raw_price)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(value) or value <= 0:
+            return None
+        return value
+
+    @classmethod
+    def _sort_hybrid_results(
+        cls,
+        results: list[dict[str, Any]],
+        sort_by: str,
+    ) -> list[dict[str, Any]]:
+        """Apply post-retrieval ordering to nested hybrid search hits."""
+        if not results or sort_by == "relevance":
+            return results
+        if sort_by == "price_asc":
+            return sorted(
+                results,
+                key=lambda hit: (
+                    (0, price)
+                    if (price := cls._valid_positive_price(hit)) is not None
+                    else (1, 0.0)
+                ),
+            )
+        if sort_by == "price_desc":
+            return sorted(
+                results,
+                key=lambda hit: (
+                    (0, -price)
+                    if (price := cls._valid_positive_price(hit)) is not None
+                    else (1, 0.0)
+                ),
+            )
+        if sort_by == "popular":
+            return sorted(
+                results,
+                key=lambda hit: (
+                    -int((hit.get("product") or {}).get("rating_count") or 0),
+                    -float(hit.get("score") or 0.0),
+                ),
+            )
+        return results
 
     def _prune_recent_clicks(self, now: float, cooldown: float) -> None:
         if len(self._recent_clicks) < _CLICK_CACHE_PRUNE_THRESHOLD:
@@ -349,8 +405,9 @@ class ESClient:
         apply_price_filter: bool = True,
         manual_price_min: int | None = None,
         manual_price_max: int | None = None,
+        brand_filter: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Run BM25 keyword search with native ES category and price pre-filtering."""
+        """Run BM25 keyword search with native ES category, brand, and price pre-filtering."""
         raw_query = (query_text or "").strip()
         if not raw_query:
             return []
@@ -361,7 +418,12 @@ class ESClient:
         else:
             price_min, price_max = manual_price_min, manual_price_max
 
-        filters = self._build_es_filters(category_filter, price_min, price_max)
+        filters = self._build_es_filters(
+            category_filter,
+            price_min,
+            price_max,
+            brand_filter=brand_filter,
+        )
         if self._is_empty_or_wildcard(parsed.clean_query):
             base_query: dict[str, Any] = {"match_all": {}}
         else:
@@ -404,6 +466,7 @@ class ESClient:
         apply_price_filter: bool = True,
         manual_price_min: int | None = None,
         manual_price_max: int | None = None,
+        brand_filter: str | None = None,
     ) -> list[dict[str, Any]]:
         """Run ES 8.x native pre-filtered kNN search for semantic suggestions."""
         parsed = parse_query(query_text or "")
@@ -416,7 +479,12 @@ class ESClient:
             price_min, price_max = manual_price_min, manual_price_max
 
         query_vector = self._encode_query(parsed.clean_query)
-        filters = self._build_es_filters(category_filter, price_min, price_max)
+        filters = self._build_es_filters(
+            category_filter,
+            price_min,
+            price_max,
+            brand_filter=brand_filter,
+        )
         try:
             hits = self._knn_candidates(
                 index_name=index_name,
@@ -442,13 +510,20 @@ class ESClient:
         fusion: str = "rrf",
         alpha: float | None = None,
         rerank: bool = False,
+        brand_filter: str | None = None,
+        sort_by: str = "relevance",
     ) -> dict[str, Any]:
-        """Execute hybrid BM25 + kNN retrieval with RRF/linear fusion and optional rerank."""
+        """Execute hybrid BM25 + kNN retrieval with RRF/linear fusion, sorting, and optional rerank."""
         t0 = time.perf_counter()
         raw_query = (query_text or "").strip()
         parsed = parse_query(raw_query)
         price_min, price_max = merge_price_bounds(parsed, manual_price_min, manual_price_max)
-        filters = self._build_es_filters(category_filter, price_min, price_max)
+        filters = self._build_es_filters(
+            category_filter,
+            price_min,
+            price_max,
+            brand_filter=brand_filter,
+        )
 
         parsed_filters = {
             "clean_query": parsed.clean_query,
@@ -464,7 +539,11 @@ class ESClient:
                 else {"match_all": {}}
             )
             sort_spec: list[dict[str, Any]] | None = None
-            if price_min is not None or price_max is not None:
+            if sort_by == "price_asc":
+                sort_spec = [{"price": {"order": "asc", "missing": "_last"}}]
+            elif sort_by == "price_desc":
+                sort_spec = [{"price": {"order": "desc", "missing": "_last"}}]
+            elif sort_by == "relevance" and (price_min is not None or price_max is not None):
                 sort_spec = [{"price": {"order": "asc", "missing": "_last"}}]
 
             search_kwargs: dict[str, Any] = {
@@ -495,6 +574,7 @@ class ESClient:
                     }
                 )
             results = self._merge_ratings_to_nested_hits(results)
+            results = self._sort_hybrid_results(results, sort_by)
             total_obj = res.get("hits", {}).get("total", {})
             total_hits = int(total_obj.get("value", len(results))) if isinstance(total_obj, dict) else int(total_obj or len(results))
             latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
@@ -505,6 +585,8 @@ class ESClient:
                 "reranked": False,
                 "latency_ms": latency_ms,
                 "total": total_hits,
+                "brand": brand_filter,
+                "sort_by": sort_by,
                 "results": results,
             }
 
@@ -577,6 +659,7 @@ class ESClient:
             fused = fused[:size]
 
         results = self._merge_ratings_to_nested_hits(fused)
+        results = self._sort_hybrid_results(results, sort_by)
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return {
             "query": raw_query,
@@ -585,6 +668,8 @@ class ESClient:
             "reranked": reranked,
             "latency_ms": latency_ms,
             "total": len(results),
+            "brand": brand_filter,
+            "sort_by": sort_by,
             "results": results,
         }
 
@@ -680,14 +765,19 @@ class ESClient:
         category_filter: str | None = None,
         page: int = 1,
         size: int = 20,
+        brand_filter: str | None = None,
     ) -> dict[str, Any]:
         """Return a paginated list of products with click-count ratings merged."""
         try:
             start_from = (page - 1) * size
+            filters = self._build_es_filters(
+                category_filter,
+                None,
+                None,
+                brand_filter=brand_filter,
+            )
             query: dict[str, Any] = (
-                {"term": {"category": category_filter.strip()}}
-                if category_filter and category_filter.strip()
-                else {"match_all": {}}
+                {"bool": {"filter": filters}} if filters else {"match_all": {}}
             )
             res = self.client.search(
                 index=index_name,
@@ -752,4 +842,100 @@ class ESClient:
             return sorted(str(bucket["key"]) for bucket in buckets)
         except Exception as exc:
             logger.error("Failed to fetch categories: %s", exc)
+            return []
+
+    def get_brands(
+        self,
+        index_name: str | None = None,
+        category_filter: str | None = None,
+    ) -> list[str]:
+        """Return a sorted list of unique non-empty product brands from Elasticsearch."""
+        target_index = index_name or self.product_index
+        try:
+            body: dict[str, Any] = {
+                "size": 0,
+                "aggs": {"unique_brands": {"terms": {"field": "brand", "size": 100}}},
+            }
+            if category_filter and category_filter.strip():
+                body["query"] = {"term": {"category": category_filter.strip()}}
+            res = self.client.search(
+                index=target_index,
+                body=body,
+                request_timeout=self.settings.es_request_timeout,
+            )
+            buckets = (
+                res.get("aggregations", {}).get("unique_brands", {}).get("buckets", [])
+            )
+            unique_brands = {
+                str(bucket["key"]).strip()
+                for bucket in buckets
+                if str(bucket.get("key") or "").strip()
+            }
+            return sorted(unique_brands, key=lambda b: (b == "Khác", b.casefold()))
+        except Exception as exc:
+            logger.error("Failed to fetch brands: %s", exc)
+            return []
+
+    def autocomplete_suggest(
+        self,
+        index_name: str,
+        prefix: str,
+        category_filter: str | None = None,
+        size: int = 8,
+    ) -> list[dict[str, Any]]:
+        """Return deduplicated prefix autocomplete suggestions for product names and brands."""
+        clean_prefix = (prefix or "").strip()
+        if not clean_prefix:
+            return []
+
+        base_query: dict[str, Any] = {
+            "multi_match": {
+                "query": clean_prefix,
+                "fields": ["name.autocomplete^3", "name^2", "brand"],
+                "type": "bool_prefix",
+            }
+        }
+        filters = self._build_es_filters(category_filter, None, None)
+        es_query: dict[str, Any] = (
+            {"bool": {"must": [base_query], "filter": filters}} if filters else base_query
+        )
+        try:
+            res = self.client.search(
+                index=index_name,
+                query=es_query,
+                size=size,
+                _source=["name", "category", "brand", "price"],
+            )
+            suggestions: list[dict[str, Any]] = []
+            seen_names: set[str] = set()
+            for hit in res.get("hits", {}).get("hits", []):
+                source = dict(hit.get("_source") or {})
+                name = str(source.get("name") or "").strip()
+                if not name:
+                    continue
+                name_key = name.lower()
+                if name_key in seen_names:
+                    continue
+                seen_names.add(name_key)
+                raw_price = source.get("price")
+                if (
+                    isinstance(raw_price, (int, float))
+                    and not isinstance(raw_price, bool)
+                    and math.isfinite(raw_price)
+                ):
+                    price: float | None = float(raw_price)
+                else:
+                    price = None
+                suggestions.append(
+                    {
+                        "_id": str(hit["_id"]),
+                        "name": name,
+                        "category": str(source.get("category") or ""),
+                        "brand": str(source.get("brand") or ""),
+                        "price": price,
+                    }
+                )
+            return suggestions
+        except Exception as exc:
+            logger.error("Autocomplete suggest failed for prefix '%s': %s", clean_prefix, exc)
             return []

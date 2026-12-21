@@ -17,6 +17,7 @@ from .schemas import (
     HealthResponse,
     HybridSearchResponse,
     RecommendationResponse,
+    SuggestResponse,
 )
 
 logging.basicConfig(
@@ -142,12 +143,14 @@ def hybrid_search_endpoint(
     es: ESClientDep,
     query: str = Query(""),
     category: str | None = Query(None),
+    brand: str | None = Query(None),
     size: int = Query(20, ge=1, le=100),
     price_min: int | None = Query(None, ge=0),
     price_max: int | None = Query(None, ge=0),
     fusion: Literal["rrf", "linear"] = Query("rrf"),
     alpha: float | None = Query(None, ge=0.0, le=1.0),
     rerank: bool = Query(False),
+    sort_by: Literal["relevance", "price_asc", "price_desc", "popular"] = Query("relevance"),
 ) -> dict[str, Any]:
     """Execute hybrid BM25 + kNN search with Vietnamese NLP price extraction."""
     try:
@@ -161,6 +164,8 @@ def hybrid_search_endpoint(
             fusion=fusion,
             alpha=alpha,
             rerank=rerank,
+            brand_filter=brand,
+            sort_by=sort_by,
         )
     except Exception as exc:
         logger.error("Hybrid search error: %s", exc)
@@ -172,6 +177,7 @@ def keyword_search_endpoint(
     es: ESClientDep,
     query: str | None = Query(None),
     category: str | None = Query(None),
+    brand: str | None = Query(None),
     size: int = Query(20, ge=1, le=100),
     price_min: int | None = Query(None, ge=0),
     price_max: int | None = Query(None, ge=0),
@@ -187,6 +193,7 @@ def keyword_search_endpoint(
             apply_price_filter=True,
             manual_price_min=price_min,
             manual_price_max=price_max,
+            brand_filter=brand,
         )
     except Exception as exc:
         logger.error("Keyword search error: %s", exc)
@@ -198,6 +205,7 @@ def semantic_suggestions_endpoint(
     es: ESClientDep,
     query: str | None = Query(None),
     category: str | None = Query(None),
+    brand: str | None = Query(None),
     size: int = Query(5, ge=1, le=50),
     price_min: int | None = Query(None, ge=0),
     price_max: int | None = Query(None, ge=0),
@@ -217,6 +225,7 @@ def semantic_suggestions_endpoint(
             apply_price_filter=True,
             manual_price_min=price_min,
             manual_price_max=price_max,
+            brand_filter=brand,
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -225,20 +234,48 @@ def semantic_suggestions_endpoint(
         raise HTTPException(status_code=500, detail=f"Lỗi semantic suggestions: {exc}") from exc
 
 
+@app.get(
+    "/suggest",
+    response_model=SuggestResponse,
+    response_model_by_alias=True,
+    tags=["Search"],
+)
+def suggest_endpoint(
+    es: ESClientDep,
+    q: str = Query(""),
+    category: str | None = Query(None),
+    size: int = Query(8, ge=1, le=20),
+) -> dict[str, Any]:
+    """Return prefix autocomplete product suggestions."""
+    try:
+        suggestions = es.autocomplete_suggest(
+            index_name=es.settings.index_name,
+            prefix=q,
+            category_filter=category,
+            size=size,
+        )
+        return {"query": q, "suggestions": suggestions}
+    except Exception as exc:
+        logger.error("Autocomplete suggest error: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Lỗi gợi ý từ khóa: {exc}") from exc
+
+
 @app.get("/products", tags=["Products"])
 def get_products(
     es: ESClientDep,
     category: str | None = Query(None),
+    brand: str | None = Query(None),
     page: int = Query(1, ge=1),
     size: int = Query(20, ge=1, le=100),
 ) -> dict[str, Any]:
-    """Return paginated catalog products optionally filtered by category."""
+    """Return paginated catalog products optionally filtered by category and brand."""
     try:
         result_dict = es.search_products(
             index_name=es.settings.index_name,
             category_filter=category,
             page=page,
             size=size,
+            brand_filter=brand,
         )
         return {"page": page, "size": size, **result_dict}
     except Exception as exc:
@@ -297,3 +334,12 @@ def get_recommendations(
 def get_categories(es: ESClientDep) -> list[str]:
     """Return a sorted list of unique product categories."""
     return es.get_categories(index_name=es.settings.index_name)
+
+
+@app.get("/brands", tags=["Products"])
+def get_brands(
+    es: ESClientDep,
+    category: str | None = Query(None),
+) -> list[str]:
+    """Return a sorted list of unique product brands."""
+    return es.get_brands(index_name=es.settings.index_name, category_filter=category)

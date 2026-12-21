@@ -54,7 +54,28 @@ class HybridSearchResponse(BaseModel):
     reranked: bool
     latency_ms: float
     total: int
+    brand: str | None = None
+    sort_by: str = "relevance"
     results: list[HybridSearchHit] = Field(default_factory=list)
+
+
+class SuggestItem(BaseModel):
+    """Single autocomplete suggestion item."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: str = Field(..., alias="_id", description="Elasticsearch document ID.")
+    name: str
+    category: str = ""
+    brand: str = ""
+    price: float | None = None
+
+
+class SuggestResponse(BaseModel):
+    """Response envelope for query autocomplete suggestions."""
+
+    query: str
+    suggestions: list[SuggestItem] = Field(default_factory=list)
 
 
 class RecommendationItem(BaseModel):
