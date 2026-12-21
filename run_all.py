@@ -182,7 +182,7 @@ def setup_argparse() -> argparse.Namespace:
     docker_group.add_argument(
         "--prune-docker",
         action="store_true",
-        help="Chạy 'docker system prune -a -f' sau khi xong.",
+        help="Chạy 'docker image prune -f' (chỉ xóa dangling image, không xóa image dự án khác).",
     )
 
     pipeline_group = parser.add_argument_group("Pipeline")
@@ -286,10 +286,10 @@ def main() -> int:
             cmd = cmd_base + ["down"] + (["-v"] if args.stop_after == "down-v" else [])
             run_command(cmd, "🛑 Tắt Docker", exit_on_error=False)
         if args.prune_docker:
-            print("⏳ Yêu cầu dọn dẹp Docker (--prune-docker)...")
+            print("⏳ Yêu cầu dọn dẹp dangling images (--prune-docker)...")
             run_command(
-                ["docker", "system", "prune", "-a", "-f"],
-                "🗑️ Dọn dẹp Docker",
+                ["docker", "image", "prune", "-f"],
+                "🗑️ Dọn dẹp dangling Docker images",
                 exit_on_error=False,
             )
         print("--- ✅ DỌN DẸP HOÀN TẤT ---")

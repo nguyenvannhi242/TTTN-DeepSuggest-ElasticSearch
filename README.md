@@ -279,7 +279,7 @@ python run_all.py --wait-backend
 | `--force-embed` | Xóa cache embedding và ép tính lại toàn bộ |
 | `--no-docker` | Chỉ chạy pipeline dữ liệu, không can thiệp Docker |
 | `--stop-after down` / `down-v` | Tự động tắt container (hoặc kèm volumes) sau khi hoàn tất |
-| `--prune-docker` | Dọn dẹp tài nguyên Docker thừa sau khi chạy |
+| `--prune-docker` | Dọn dẹp dangling image thừa (`docker image prune -f`, không xóa image dự án khác) |
 | `--timeout-es` / `--timeout-backend` | Thời gian chờ ES / Backend (mặc định `180` giây) |
 
 ---
