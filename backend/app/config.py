@@ -37,8 +37,8 @@ class Settings(BaseSettings):
     reranker_model: str = "BAAI/bge-reranker-v2-m3"
 
     hybrid_rrf_k: int = 60
-    hybrid_bm25_weight: float = 0.45
-    hybrid_knn_weight: float = 0.55
+    hybrid_bm25_weight: float = 0.65
+    hybrid_knn_weight: float = 0.35
 
     cors_origins: str = (
         "http://localhost:3000,"
