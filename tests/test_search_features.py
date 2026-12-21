@@ -57,11 +57,16 @@ def test_es_product_settings_include_autocomplete_analyzers() -> None:
 
 
 def test_es_product_mapping_includes_brand_price_suspect_and_autocomplete() -> None:
-    """Product mapping defines brand (keyword), price_suspect (boolean), and name.autocomplete."""
+    """Product mapping defines brand/category keyword+text, price_suspect, and name.autocomplete."""
     mapping = get_es_product_mapping(vector_dim=768)
     props = mapping["properties"]
 
-    assert props["brand"] == {"type": "keyword"}
+    assert props["brand"]["type"] == "keyword"
+    assert props["brand"]["fields"]["text"]["analyzer"] == "vi_index_analyzer"
+    assert props["brand"]["fields"]["text"]["search_analyzer"] == "vi_search_analyzer"
+    assert props["category"]["type"] == "keyword"
+    assert props["category"]["fields"]["text"]["analyzer"] == "vi_index_analyzer"
+    assert props["category"]["fields"]["text"]["search_analyzer"] == "vi_search_analyzer"
     assert props["price_suspect"] == {"type": "boolean"}
 
     auto_field = props["name"]["fields"]["autocomplete"]

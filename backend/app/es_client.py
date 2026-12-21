@@ -319,6 +319,45 @@ class ESClient:
             return [float(x) for x in raw_vector.tolist()]
         return [float(x) for x in raw_vector]
 
+    @staticmethod
+    def _build_bm25_query(clean_query: str) -> dict[str, Any]:
+        """Build field-boosted BM25 query across name, category, brand, and description.
+
+        Uses exact/folded ``cross_fields`` (boost 2.0) so multi-field Vietnamese queries
+        like ``máy lạnh casper`` or ``sạc dự phòng Anker`` match category + brand/name
+        together, paired with a conservative ``AUTO:5,8`` fuzzy fallback (boost 0.5) so
+        typos in longer words (``latop``, ``logitec``) match without causing false fuzzy
+        collisions on 3-4 character Vietnamese syllables (e.g. ``tab`` vs ``tai``).
+        """
+        search_fields = ["name^3", "category.text^2.5", "brand.text^2", "description"]
+        return {
+            "bool": {
+                "should": [
+                    {
+                        "multi_match": {
+                            "query": clean_query,
+                            "fields": search_fields,
+                            "type": "cross_fields",
+                            "operator": "or",
+                            "boost": 2.0,
+                        }
+                    },
+                    {
+                        "multi_match": {
+                            "query": clean_query,
+                            "fields": search_fields,
+                            "type": "best_fields",
+                            "fuzziness": "AUTO:5,8",
+                            "prefix_length": 1,
+                            "operator": "or",
+                            "boost": 0.5,
+                        }
+                    },
+                ],
+                "minimum_should_match": 1,
+            }
+        }
+
     def _bm25_candidates(
         self,
         index_name: str,
@@ -326,15 +365,7 @@ class ESClient:
         filters: list[dict[str, Any]],
         size: int,
     ) -> list[dict[str, Any]]:
-        base_query: dict[str, Any] = {
-            "multi_match": {
-                "query": clean_query,
-                "fields": ["name^3", "description"],
-                "type": "best_fields",
-                "fuzziness": "AUTO",
-                "operator": "or",
-            }
-        }
+        base_query = self._build_bm25_query(clean_query)
         es_query: dict[str, Any] = (
             {"bool": {"must": [base_query], "filter": filters}} if filters else base_query
         )
@@ -427,15 +458,7 @@ class ESClient:
         if self._is_empty_or_wildcard(parsed.clean_query):
             base_query: dict[str, Any] = {"match_all": {}}
         else:
-            base_query = {
-                "multi_match": {
-                    "query": parsed.clean_query,
-                    "fields": ["name^3", "description"],
-                    "type": "best_fields",
-                    "fuzziness": "AUTO",
-                    "operator": "or",
-                }
-            }
+            base_query = self._build_bm25_query(parsed.clean_query)
 
         es_query: dict[str, Any] = (
             {"bool": {"must": [base_query], "filter": filters}} if filters else base_query

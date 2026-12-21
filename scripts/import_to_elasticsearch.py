@@ -37,15 +37,14 @@ except ValueError:
     sys.exit(1)
 
 VI_SYNONYMS: list[str] = [
-    "laptop, máy tính xách tay, may tinh xach tay",
-    "điện thoại, dien thoai, smartphone, đt",
+    "laptop, may tinh xach tay",
+    "dien thoai, smartphone, dt",
     "tai nghe, headphone, earphone, headset",
-    "chuột máy tính, chuot may tinh, chuột, mouse",
-    "sạc dự phòng, sac du phong, pin dự phòng, powerbank",
-    "card đồ họa, card do hoa, vga, gpu",
-    "máy lạnh, may lanh, điều hòa, dieu hoa",
-    "máy tính bảng, may tinh bang, tablet",
-    "máy giặt, may giat",
+    "chuot may tinh, chuot, mouse",
+    "sac du phong, pin du phong, powerbank",
+    "card do hoa, vga, gpu",
+    "may lanh, dieu hoa",
+    "may tinh bang, tablet",
 ]
 # ---------------------------------
 
@@ -56,7 +55,7 @@ def get_es_product_settings() -> dict[str, Any]:
         "analysis": {
             "filter": {
                 "vi_synonyms": {
-                    "type": "synonym",
+                    "type": "synonym_graph",
                     "lenient": True,
                     "synonyms": list(VI_SYNONYMS),
                 },
@@ -67,6 +66,11 @@ def get_es_product_settings() -> dict[str, Any]:
                 },
             },
             "analyzer": {
+                "vi_index_analyzer": {
+                    "type": "custom",
+                    "tokenizer": "standard",
+                    "filter": ["lowercase", "asciifolding"],
+                },
                 "vi_search_analyzer": {
                     "type": "custom",
                     "tokenizer": "standard",
@@ -94,7 +98,8 @@ def get_es_product_mapping(vector_dim: int = VECTOR_DIM) -> dict[str, Any]:
             "id": {"type": "keyword"},
             "name": {
                 "type": "text",
-                "analyzer": "vi_search_analyzer",
+                "analyzer": "vi_index_analyzer",
+                "search_analyzer": "vi_search_analyzer",
                 "fields": {
                     "keyword": {
                         "type": "keyword",
@@ -109,10 +114,29 @@ def get_es_product_mapping(vector_dim: int = VECTOR_DIM) -> dict[str, Any]:
             },
             "description": {
                 "type": "text",
-                "analyzer": "vi_search_analyzer",
+                "analyzer": "vi_index_analyzer",
+                "search_analyzer": "vi_search_analyzer",
             },
-            "category": {"type": "keyword"},
-            "brand": {"type": "keyword"},
+            "category": {
+                "type": "keyword",
+                "fields": {
+                    "text": {
+                        "type": "text",
+                        "analyzer": "vi_index_analyzer",
+                        "search_analyzer": "vi_search_analyzer",
+                    }
+                },
+            },
+            "brand": {
+                "type": "keyword",
+                "fields": {
+                    "text": {
+                        "type": "text",
+                        "analyzer": "vi_index_analyzer",
+                        "search_analyzer": "vi_search_analyzer",
+                    }
+                },
+            },
             "price": {"type": "double"},
             "price_suspect": {"type": "boolean"},
             "image_url": {"type": "keyword", "index": False},

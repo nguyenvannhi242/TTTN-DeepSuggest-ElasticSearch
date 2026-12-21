@@ -191,6 +191,11 @@ def test_benchmark_ir_metrics_and_percentile() -> None:
 
     docs = [{"price": 9_000_000}, {"price": 15_000_000}, {"price": None}]
     assert price_compliance_rate(docs, 0, 10_000_000, k=3) == pytest.approx(1 / 3)
+    nested_docs = [
+        {"_id": "1", "product": {"price": 9_000_000}},
+        {"_id": "2", "product": {"price": 8_000_000}},
+    ]
+    assert price_compliance_rate(nested_docs, 5_000_000, 10_000_000, k=2) == pytest.approx(1.0)
     assert price_compliance_rate(docs, None, None, k=3) is None
     assert price_compliance_rate([], 0, 10_000_000, k=3) == 0.0
 

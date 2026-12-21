@@ -149,6 +149,31 @@ def price_matches(price: Any, price_min: int | None, price_max: int | None) -> b
     return not (price_max is not None and p > price_max)
 
 
+def _extract_doc_price(doc: dict[str, Any]) -> Any:
+    """Extract price from either a flat product dict or a nested ``{'product': {...}}`` hit."""
+    if doc.get("price") is not None:
+        return doc.get("price")
+    if doc.get("price_value") is not None:
+        return doc.get("price_value")
+    nested = doc.get("product")
+    if isinstance(nested, dict):
+        return nested.get("price") if nested.get("price") is not None else nested.get("price_value")
+    return None
+
+
+def _extract_doc_id(doc: dict[str, Any]) -> str:
+    """Extract document ID from either a flat product dict or a nested hit."""
+    top_id = doc.get("id") or doc.get("_id")
+    if top_id:
+        return str(top_id)
+    nested = doc.get("product")
+    if isinstance(nested, dict):
+        nested_id = nested.get("id") or nested.get("_id")
+        if nested_id:
+            return str(nested_id)
+    return ""
+
+
 def price_compliance_rate(
     retrieved_docs: list[dict[str, Any]],
     price_min: int | None,
@@ -168,11 +193,7 @@ def price_compliance_rate(
     compliant = sum(
         1
         for doc in top_docs
-        if price_matches(
-            doc.get("price") if doc.get("price") is not None else doc.get("price_value"),
-            price_min,
-            price_max,
-        )
+        if price_matches(_extract_doc_price(doc), price_min, price_max)
     )
     return compliant / len(top_docs)
 
@@ -555,7 +576,7 @@ def evaluate_method(
         docs = search_fn(qtext)
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
-        retrieved_ids = [str(d.get("id") or d.get("_id") or "") for d in docs[:k]]
+        retrieved_ids = [_extract_doc_id(d) for d in docs[:k]]
         p_val = precision_at_k(retrieved_ids, rel_ids, k)
         r_val = recall_at_k(retrieved_ids, rel_ids, k)
         mrr_val = mrr_at_k(retrieved_ids, rel_ids, k)
