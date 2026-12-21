@@ -139,6 +139,18 @@ Bộ truy vấn `eval/benchmark_queries.json` bao gồm **4 nhóm**: `exact_keyw
 > - **`Hybrid Linear (α=0.35)`** vượt trội cả BM25 đơn lẻ lẫn Semantic đơn lẻ trên mọi chỉ số tổng thể (`P@5 = 0.9133`, `R@5 = 0.2477`, `MRR@5 = 0.9783`, `nDCG@5 = 0.8472`, đặc biệt `no_diacritics_typo` đạt `nDCG@5 = 0.8306`) với độ trễ chỉ `63.3 ms`.
 > - **Cross-Encoder Reranker (`mmarco-mMiniLMv2`)** cải thiện mạnh nhóm `semantic_intent` (`MRR@5: 0.7689 → 0.8667`, `nDCG@5: 0.6266 → 0.6683`) nhưng tăng latency CPU lên `~1.22 s` và nhạy với truy vấn không dấu — nên giữ `RERANKER_ENABLED=false` mặc định trên CPU và bật theo nhu cầu (`rerank=true`).
 
+#### d) Mở Rộng Catalog (1,834 SP / 14 Danh Mục) & So Sánh Embedding Model (`vietnamese-bi-encoder` vs. `multilingual-e5-base`)
+
+Sau khi gộp thêm 4 danh mục (`Adapter sạc`, `Ổ cứng SSD`, `Bàn phím`, `RAM` — `+347 SP`, tổng **1,834 SP**, **104 hãng**, **100% brand coverage**):
+- **Live API (`vietnamese-bi-encoder` + `pyvi`, `K=5`):** `Hybrid Linear (α=0.35)` tiếp tục dẫn đầu với **`P@5 = 0.8900`**, **`R@5 = 0.2437`**, **`MRR@5 = 0.9583`**, **`nDCG@5 = 0.8238`**, **`Price Compl. = 100.0%`**, p50 **`59.54 ms`** (vượt BM25 đơn lẻ `0.8867 / 0.8203`).
+
+| Model (768-dim, 1,834 SP, Offline Ablation `K=5`) | Dense P@5 | Dense MRR@5 | Dense nDCG@5 | Dense `no_diacritics_typo` | Hybrid Linear P@5 | Hybrid Linear nDCG@5 | Reco Price-Tier P@5 | Reco MMR ILD@5 | Reco MMR Cov% |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `bkai-foundation-models/vietnamese-bi-encoder` *(+ `pyvi`)* | 0.7033 | 0.8047 | 0.6424 | 0.4224 | 0.8600 | 0.7934 | 0.5769 | **0.1699** | 41.82% (767) |
+| **`intfloat/multilingual-e5-base`** *(`query:`/`passage:`)* | **0.7767** | **0.8831** | **0.7435** | **0.5826** | **0.8833** | **0.8226** | **0.6100** | 0.0637 | **42.15% (773)** |
+
+> **So sánh hai model (cùng 768-dim, đổi qua `.env` không cần sửa code):** `intfloat/multilingual-e5-base` vượt trội rõ rệt về truy xuất ngữ nghĩa trên cả 4 nhóm truy vấn (`+0.1011 nDCG@5` tổng thể, **`+0.1602`** ở nhóm không dấu/sai chính tả, không cần `pyvi`), trong khi `vietnamese-bi-encoder` nhẹ hơn (~540 MB) và có phân tán cosine rộng hơn (`ILD@5 = 0.1699` vs. `0.0637`).
+
 ### 2. Recommendation Quality (200 sản phẩm phân tầng / 10 danh mục, `K=5`)
 
 | Phương pháp | Cat P@5 *(baseline)* | Price-Tier P@5 (±35%) | ILD@5 (Đa dạng) | Catalog Coverage |
@@ -166,6 +178,7 @@ TTTN-DeepSuggest-ElasticSearch/
 │   │   ├── schemas.py                # Pydantic v2 request/response schemas
 │   │   ├── query_parser.py           # Phân tích truy vấn & trích xuất giá tiếng Việt
 │   │   ├── brand_extractor.py        # Trích xuất thương hiệu chuẩn hóa (phủ 100% catalog)
+│   │   ├── spec_extractor.py         # Trích xuất thuộc tính có cấu trúc (RAM, SSD, màn hình, Inverter)
 │   │   ├── text_utils.py             # Làm sạch nhiễu crawl, trích specs, tách từ pyvi
 │   │   ├── fusion.py                 # RRF, Weighted Linear Fusion, MMR & giải thích
 │   │   ├── reranker.py               # Cross-Encoder reranker tùy chọn
@@ -174,9 +187,9 @@ TTTN-DeepSuggest-ElasticSearch/
 │   ├── Dockerfile                    # Docker image tối ưu PyTorch CPU
 │   └── requirements.txt
 ├── data/                             # Dữ liệu sản phẩm & vector cache
-│   ├── mock_products.json            # Danh mục 1,487 sản phẩm đã làm sạch & gán brand
-│   ├── mock_products_with_embedding.json # Sản phẩm kèm vector 768 chiều sạch
-│   └── sample_products.json          # Mẫu phân tầng 50 SP (10 danh mục) cho CI/test
+│   ├── mock_products.json            # Danh mục 1,834 sản phẩm (14 danh mục, 100% brand & specs)
+│   ├── mock_products_with_embedding.json # Sản phẩm kèm vector 768 chiều (pyvi)
+│   └── sample_products.json          # Mẫu phân tầng 56 SP (14 danh mục) cho CI/test
 ├── docs/
 │   └── PRICE_FILTERING_LOGIC.md      # Chi tiết logic bóc tách giá & pre-filter ES 8.11
 ├── eval/                             # Bộ benchmark & ablation study chuẩn IR
@@ -188,14 +201,15 @@ TTTN-DeepSuggest-ElasticSearch/
 │   └── app.js                        # Hybrid/Compare, facets, sort, autocomplete, XSS-safe
 ├── scripts/                          # Pipeline ETL, embedding & import offline
 │   ├── build_dataset.py              # ETL tái lập thay thế notebook thủ công
-│   ├── clean_catalog.py              # Làm sạch catalog, khử trùng lặp, gán brand/price_suspect
+│   ├── merge_extra_categories.py     # Gộp thêm 4 danh mục mở rộng (Adapter, SSD, Bàn phím, RAM)
+│   ├── clean_catalog.py              # Làm sạch catalog, khử trùng lặp, gán brand/specs/price_suspect
 │   ├── preprocess_csv.py             # Tiền xử lý CSV/Excel đơn lẻ
 │   ├── embed_to_json.py              # Sinh embedding 768 chiều + MD5 cache thông minh
-│   ├── import_to_elasticsearch.py    # Tạo index vi_search/vi_autocomplete, validate & bulk
+│   ├── import_to_elasticsearch.py    # Tạo index vi_index/vi_search/vi_autocomplete + facets, bulk
 │   ├── evaluate_similarity.py        # Đánh giá gợi ý (Price-Tier, ILD, Coverage, MMR)
 │   ├── e2e_smoke_test.py             # 18 kiểm thử live E2E thuần stdlib
 │   └── requirements.txt
-├── tests/                            # 137 unit tests pytest (offline, zero ES dep)
+├── tests/                            # 149 unit tests pytest (offline, zero ES dep)
 ├── .env.example                      # Mẫu cấu hình môi trường chuẩn v2.0
 ├── docker-compose.yml                # Elasticsearch 8.11.4, Kibana, Backend (port 8001)
 ├── run_all.py                        # Orchestrator tự động Docker + Data Pipeline
@@ -303,11 +317,12 @@ Backend FastAPI chạy tại cổng **8001**:
 |:---:|---|---|---|
 | `GET` | `/` | *(Không)* | Thông tin metadata API, phiên bản `2.0.0` và đường dẫn `/docs` |
 | `GET` | `/health` | *(Không)* | Kiểm tra trạng thái Elasticsearch, embedding model và reranker (`200` hoặc `503`) |
-| `GET` | `/products` | `category`, `brand`, `page` (`>=1`), `size` (`1–100`) | Phân trang danh sách sản phẩm kèm `rating_count` |
+| `GET` | `/products` | `category`, `brand`, `ram_gb`, `storage_gb`, `has_inverter`, `min_screen_inch`, `max_screen_inch`, `page` (`>=1`), `size` (`1–100`) | Phân trang danh sách sản phẩm kèm `rating_count` |
 | `GET` | `/categories` | *(Không)* | Danh sách danh mục sản phẩm duy nhất (đã sắp xếp) |
 | `GET` | `/brands` | `category` *(tùy chọn)* | Danh sách thương hiệu duy nhất (có thể lọc theo danh mục) |
+| `GET` | `/facets` | `category`, `brand` *(tùy chọn)* | Trả về các giá trị lọc thông số khả dụng (`ram_gb`, `storage_gb`, `has_inverter_available`) |
 | `GET` | `/suggest` | `q`, `category`, `size` (`1–20`) | Gợi ý autocomplete thời gian thực dùng `vi_autocomplete_analyzer` |
-| `GET` | `/search-hybrid` | `query`, `category`, `brand`, `sort_by` (`relevance` \| `price_asc` \| `price_desc` \| `popular`), `size` (`1–100`), `price_min`, `price_max`, `fusion` (`rrf` \| `linear`), `alpha` (`0.0–1.0`), `rerank` (`bool`) | Tìm kiếm lai BM25 + HNSW kNN, trả về `parsed_filters`, `fusion_method`, `latency_ms` và nhãn giải thích |
+| `GET` | `/search-hybrid` | `query`, `category`, `brand`, `ram_gb`, `storage_gb`, `has_inverter`, `min_screen_inch`, `max_screen_inch`, `sort_by` (`relevance` \| `price_asc` \| `price_desc` \| `popular`), `size` (`1–100`), `price_min`, `price_max`, `fusion` (`rrf` \| `linear`), `alpha` (`0.0–1.0`), `rerank` (`bool`) | Tìm kiếm lai BM25 + HNSW kNN, trả về `parsed_filters`, `fusion_method`, `latency_ms` và nhãn giải thích |
 | `GET` | `/search-keyword` | `query`, `category`, `brand`, `size` (`1–100`), `price_min`, `price_max` | Tìm kiếm từ khóa BM25 tương thích ngược với pre-filter giá một chiều/hai chiều |
 | `GET` | `/search-semantic-suggestions` | `query`, `category`, `brand`, `size` (`1–50`), `price_min`, `price_max` | Gợi ý ngữ nghĩa vector kNN với pre-filter trong `knn.filter` |
 | `GET` | `/recommend/{product_doc_id}` | `product_doc_id` *(path)*, `k` (`1–20`), `diversify` (`bool`, mặc định `true`) | Trả về `original_product` (đã loại vector) và Top-`k` gợi ý đa dạng hóa MMR kèm giải thích |

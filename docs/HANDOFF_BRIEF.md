@@ -68,16 +68,20 @@ Toàn bộ kiến trúc đã được nâng cấp từ bản demo ban đầu lê
   - **`Hybrid Linear (α=0.35)`** đạt đỉnh toàn hệ thống: **`P@5 = 0.9133`**, **`R@5 = 0.2477`**, **`MRR@5 = 0.9783`**, **`nDCG@5 = 0.8472`**, **`Price Compl. = 100.0%`**, latency p50 **`63.3 ms`** (vượt cả BM25 và Semantic đơn lẻ).
 - Đã đo thực nghiệm **Cross-Encoder Reranker (`cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`)** ở chế độ Live: tăng mạnh `semantic_intent` (`MRR@5: 0.7689 → 0.8667`, `nDCG@5: 0.6266 → 0.6683`) nhưng tăng latency CPU lên `1217.6 ms` — xác nhận nên giữ mặc định `RERANKER_ENABLED=false` trên CPU và bật qua `rerank=true` khi cần.
 
-### ⏭️ Bước 3 — Mở Rộng & Nâng Cao Chất Lượng Dữ Liệu (Tùy Chọn Tiếp Theo)
-1. **Gộp thêm 4 danh mục đang có sẵn trong `notebook-preprocess/` (+347 SP):**
-   - `adaptersac.xlsx` (150 SP), `ssd.xlsx` (74 SP), `banphim.xlsx` (71 SP), `ram.xlsx` (52 SP) — cài `openpyxl` rồi dùng `scripts/build_dataset.py` + `scripts/clean_catalog.py`.
-2. **Xử lý giá giả & dữ liệu khuyết:**
-   - 48/49 SP nhóm `PC - Máy tính chơi game, Làm việc` đang mang giá giả `25,680,000` (đã gắn `price_suspect: true`).
-   - 7 SP có `price: null` (4 Máy giặt, 3 Máy lạnh) và 15 SP thiếu `image_url`.
-3. **Faceted Search nâng cao:**
-   - Trích thêm thuộc tính có cấu trúc (`ram_gb`, `storage_gb`, `screen_inch`, `has_inverter`) vào mapping ES để lọc sâu hơn ngoài `category` và `brand`.
-4. **Repo Hygiene (nếu muốn làm gọn Git lâu dài):**
-   - Chuyển `data/mock_products_with_embedding.json` (~45 MB) và các `.xlsx` sang **Git LFS** hoặc release assets.
+### ✅ Bước 3 — Mở Rộng Catalog, Structured Facets & So Sánh Embedding Model (ĐÃ HOÀN TẤT)
+1. **Gộp thêm 4 danh mục (+347 SP) qua `scripts/merge_extra_categories.py`:**
+   - Mở rộng từ **1.487 → 1.834 sản phẩm** trên **14 danh mục** (`Adapter sạc`: 150, `Ổ cứng SSD`: 74, `Bàn phím`: 71, `RAM`: 52), **104 hãng**, giữ **100.00% brand coverage (1.834/1.834 SP)** và `0` rác scrape.
+   - Đã sinh tăng cường embedding `pyvi` cho 347 SP mới (tận dụng cache MD5 cho 1.487 SP cũ) và re-index Elasticsearch 8.11 (`18/18` Live E2E PASS; `Hybrid Linear α=0.35` đạt `P@5 = 0.8900`, `MRR@5 = 0.9583`, `nDCG@5 = 0.8238`, `59.54 ms` p50).
+2. **Structured Facets (`backend/app/spec_extractor.py`, ES mapping, `GET /facets`, UI badges):**
+   - Trích xuất có kiểm soát theo danh mục: `ram_gb` (629 SP), `storage_gb` (650 SP), `screen_inch` (512 SP), `has_inverter` (349/349 Máy lạnh & Máy giặt).
+   - Bổ sung lọc `ram_gb`, `storage_gb`, `has_inverter`, `min_screen_inch`, `max_screen_inch` trên `/search-hybrid` & `/products`, thêm `GET /facets`, hiển thị badge thông số trên `frontend/app.js`, và nâng bộ test lên **149/149 `pytest` PASS**.
+3. **So sánh Embedding Model trên RTX 5070 (`intfloat/multilingual-e5-base` vs. `vietnamese-bi-encoder`):**
+   - `intfloat/multilingual-e5-base` (768-dim, `query:`/`passage:`) vượt trội về truy xuất ngữ nghĩa: Dense `nDCG@5` **`0.7435` vs `0.6424` (+0.1011)**, đặc biệt nhóm `no_diacritics_typo` **`0.5826` vs `0.4224` (+0.1602)**; Hybrid Linear `nDCG@5` **`0.8226` vs `0.7934`**.
+   - `vietnamese-bi-encoder` nhẹ hơn và giữ độ phân tán cosine cho MMR cao hơn (`ILD@5 = 0.1699` vs `0.0637`).
+
+### ⏭️ Tùy Chọn Nâng Cấp Tiếp Theo (Nếu Cần)
+1. **Xử lý giá giả & dữ liệu khuyết:** 48/49 SP nhóm `PC - Máy tính chơi game, Làm việc` mang giá giả `25,680,000` (đã gắn `price_suspect: true`); 7 SP `price: null`; 165 SP thiếu `image_url` (gồm 150 `Adapter sạc`).
+2. **Repo Hygiene:** cân nhắc chuyển `data/mock_products_with_embedding.json` và các `.xlsx` sang **Git LFS** hoặc release assets.
 
 ---
 
