@@ -51,43 +51,24 @@ Toàn bộ kiến trúc đã được nâng cấp từ bản demo ban đầu lê
 
 ---
 
-## 3. Việc Cần Làm Tiếp Trên PC (Theo Thứ Tự Ưu Tiên)
+## 3. Tiến Độ Tiếp Nối Trên PC (Cập Nhật)
 
-### Bước 1 — Chạy Live End-to-End với Docker + Elasticsearch (Ưu tiên số 1)
-*(Trên laptop trước đó tạm dừng do mạng kéo `elasticsearch:8.11.4` chậm; `docker-compose.yml` đã đổi mặc định sang `docker.elastic.co`.)*
+### ✅ Bước 1 — Live End-to-End Docker + Elasticsearch + Tối Ưu BM25 (ĐÃ HOÀN TẤT)
+- Đã khởi chạy `elasticsearch:8.11.4` + `backend-api` qua Docker Compose và nạp đủ **1.487 sản phẩm** (`768-dim`).
+- **18/18 bài kiểm thử Live E2E (`scripts/e2e_smoke_test.py`) PASS hoàn toàn.**
+- Phát hiện & vá 2 lỗi thực tế qua Live Benchmark:
+  1. `eval/run_benchmark.py`: mở lớp lồng `doc["product"]["price"]` trong `price_compliance_rate` (sửa lỗi báo nhầm `0.0%` cho `/search-hybrid` & `/search-semantic-suggestions`).
+  2. `scripts/import_to_elasticsearch.py` & `backend/app/es_client.py`: tách `vi_index_analyzer` + `synonym_graph` (search-time), bổ sung `category.text` và `brand.text` vào truy vấn BM25 `cross_fields`, giới hạn fuzzy `AUTO:5,8` tránh khớp nhầm âm tiết ngắn tiếng Việt → nâng Live BM25 `P@5` từ **`0.6333 → 0.9000`**, `MRR@5` từ **`0.7367 → 0.9750`**, `Price Compl.` **`100.0%`**.
 
-```powershell
-# 1. Kéo code mới nhất và tạo .env
-git pull origin main
-Copy-Item .env.example .env
+### ✅ Bước 2 — Tái Tạo Embedding Có `pyvi`, Tinh Chỉnh Trọng Số & Đo Cross-Encoder (ĐÃ HOÀN TẤT)
+- Đã tái tạo toàn bộ 1.487 vector trong `data/mock_products_with_embedding.json` **có tách từ `pyvi`** và re-index Elasticsearch (`--recreate`):
+  - `Hybrid RRF` tăng `P@5: 0.8433 → 0.8600`, `MRR@5: 0.8986 → 0.9172`, `nDCG@5: 0.7829 → 0.7901`.
+  - Gợi ý `MMR (λ=0.70)` đạt **Catalog Coverage `50.71%` (754/1.487 SP)**; `Cosine Top-K` tăng `Price-Tier P@5` từ `0.5788 → 0.5990`.
+- Đã quét trọng số Hybrid và cập nhật mặc định **`HYBRID_BM25_WEIGHT=0.65` / `HYBRID_KNN_WEIGHT=0.35`**:
+  - **`Hybrid Linear (α=0.35)`** đạt đỉnh toàn hệ thống: **`P@5 = 0.9133`**, **`R@5 = 0.2477`**, **`MRR@5 = 0.9783`**, **`nDCG@5 = 0.8472`**, **`Price Compl. = 100.0%`**, latency p50 **`63.3 ms`** (vượt cả BM25 và Semantic đơn lẻ).
+- Đã đo thực nghiệm **Cross-Encoder Reranker (`cross-encoder/mmarco-mMiniLMv2-L12-H384-v1`)** ở chế độ Live: tăng mạnh `semantic_intent` (`MRR@5: 0.7689 → 0.8667`, `nDCG@5: 0.6266 → 0.6683`) nhưng tăng latency CPU lên `1217.6 ms` — xác nhận nên giữ mặc định `RERANKER_ENABLED=false` trên CPU và bật qua `rerank=true` khi cần.
 
-# 2. Build & khởi động Elasticsearch + Backend (và Kibana nếu muốn xem Dev Tools)
-docker compose up -d --build elasticsearch backend
-
-# 3. Chờ Backend sẵn sàng (lần đầu sẽ tải vietnamese-bi-encoder vào volume hf-cache)
-curl http://localhost:8001/health
-
-# 4. Nạp 1.487 sản phẩm sạch + mapping v2.0 (vi_search_analyzer & vi_autocomplete_analyzer)
-docker cp scripts/import_to_elasticsearch.py backend-api:/tmp/import_to_elasticsearch.py
-docker cp data/mock_products_with_embedding.json backend-api:/tmp/mock_products_with_embedding.json
-docker exec backend-api python /tmp/import_to_elasticsearch.py --host http://elasticsearch:9200 --input /tmp/mock_products_with_embedding.json --recreate
-
-# 5. Chạy 18 bài kiểm thử Live E2E + Live 60-Query Benchmark
-python scripts/e2e_smoke_test.py --api-url http://localhost:8001 --es-url http://localhost:9200
-python eval/run_benchmark.py --mode live --api-url http://localhost:8001 --k 5
-
-# 6. Mở UI kiểm thử trực quan (Hybrid, Compare, Brand, Sort, Autocomplete, MMR Modal)
-python -m http.server 3000 --directory frontend
-# Truy cập http://localhost:3000
-```
-
-### Bước 2 — Tái tạo Embedding CÓ Tách Từ `pyvi` & Thử Nghiệm Model/Reranker
-- Trên laptop lúc tái tạo vector chưa có `pyvi` (đã fallback unsegmented). Trên PC:
-  - Cài `pyvi` (hoặc chạy `scripts/embed_to_json.py --force` bằng môi trường container `backend` vốn đã cài sẵn `pyvi`), sau đó re-index (`--recreate`) và chạy lại `eval/run_benchmark.py` để so sánh **có `pyvi` vs. không `pyvi`**.
-  - Thử nghiệm so sánh thêm các model embedding context dài hơn & chịu lỗi không dấu tốt hơn: `intfloat/multilingual-e5-base` (768-dim, đã có sẵn routing `query:`/`passage:` trong `text_utils.py`) hoặc `BAAI/bge-m3` (1024-dim, nhớ đổi `VECTOR_DIM=1024` trong `.env` và `--recreate`).
-  - Thử bật `RERANKER_ENABLED=true` (`BAAI/bge-reranker-v2-m3` hoặc model nhẹ hơn) và chạy `python eval/run_benchmark.py --mode live --include-rerank` để đo thực tế mức tăng `nDCG@5` đổi lấy latency (ms).
-
-### Bước 3 — Mở Rộng & Nâng Cao Chất Lượng Dữ Liệu (Tùy chọn)
+### ⏭️ Bước 3 — Mở Rộng & Nâng Cao Chất Lượng Dữ Liệu (Tùy Chọn Tiếp Theo)
 1. **Gộp thêm 4 danh mục đang có sẵn trong `notebook-preprocess/` (+347 SP):**
    - `adaptersac.xlsx` (150 SP), `ssd.xlsx` (74 SP), `banphim.xlsx` (71 SP), `ram.xlsx` (52 SP) — cài `openpyxl` rồi dùng `scripts/build_dataset.py` + `scripts/clean_catalog.py`.
 2. **Xử lý giá giả & dữ liệu khuyết:**

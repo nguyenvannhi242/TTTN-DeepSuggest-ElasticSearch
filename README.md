@@ -94,7 +94,7 @@ flowchart TD
 
 ## 📊 Kết Quả Đánh Giá Thực Nghiệm (Evaluation & Ablation Study)
 
-Tất cả số liệu dưới đây được đo trực tiếp trên danh mục **1,491 sản phẩm** thực tế (`data/mock_products.json` & `data/mock_products_with_embedding.json`), đảm bảo khả năng tái lập hoàn toàn qua `eval/run_benchmark.py` và `scripts/evaluate_similarity.py`.
+Tất cả số liệu dưới đây được đo trực tiếp trên danh mục **1,487 sản phẩm sạch** thực tế (`data/mock_products.json` & `data/mock_products_with_embedding.json`), đảm bảo khả năng tái lập hoàn toàn qua `eval/run_benchmark.py` và `scripts/evaluate_similarity.py`.
 
 ### 1. Search Benchmark (60 truy vấn tiếng Việt, `K=5`)
 
@@ -123,15 +123,33 @@ Bộ truy vấn `eval/benchmark_queries.json` bao gồm **4 nhóm**: `exact_keyw
 
 > **Phát hiện quan trọng:** Làm sạch nhiễu crawl (`clean_catalog.py` + `text_utils.py` hỗ trợ cả `;` và `|`/`::`) và tái tạo embedding giúp **giảm 50% hiện tượng co cụm vector (`cos > 0.99`: `106 → 53`; `cos > 0.999`: `18 → 4`)**, tăng mạnh `Hybrid Linear` (**P@5 +0.0334**, **MRR@5 +0.0397**, **nDCG@5 +0.0225**) và tăng `Dense Cosine` ở nhóm không dấu/sai chính tả (`0.4896 → 0.5304`).
 
+#### c) Live Elasticsearch 8.11 + FastAPI Benchmark (`vietnamese-bi-encoder` + tách từ `pyvi`, 1,487 SP)
+
+| Phương pháp (Live API, `K=5`) | P@5 | R@5 | MRR@5 | nDCG@5 | Price Compl. | p50 (ms) | p95 (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `BM25 (/search-keyword)` *(vi_index + synonym_graph + cross_fields)* | 0.9000 | 0.2364 | 0.9750 | 0.8364 | 100.0% | **18.52** | **35.60** |
+| `Semantic (/search-semantic-suggestions)` *(pyvi HNSW kNN)* | 0.7367 | 0.1859 | 0.8422 | 0.6714 | 100.0% | 46.95 | 66.56 |
+| `Hybrid RRF (0.65 / 0.35)` | 0.8833 | 0.2387 | 0.9214 | 0.8221 | 100.0% | 63.12 | 77.70 |
+| **`Hybrid Linear (α=0.35 — 65% BM25 / 35% kNN)`** | **0.9133** | **0.2477** | **0.9783** | **0.8472** | **100.0%** | **63.31** | **77.31** |
+| `Hybrid RRF + Rerank (mmarco-mMiniLMv2-L12)` | 0.8567 | 0.2362 | 0.9222 | 0.8035 | 100.0% | 1217.64 | 1597.19 |
+
+> **Tổng kết Live Ablation:**
+> - **Tối ưu Elasticsearch BM25** (tách `vi_index_analyzer` + `synonym_graph`, thêm `category.text`/`brand.text` vào `cross_fields` và giới hạn fuzzy `AUTO:5,8`) nâng BM25 Live từ `P@5 = 0.6333` lên **`0.9000`** (`MRR@5 = 0.9750`, `Price Compl. = 100.0%`).
+> - **Tái tạo vector có tách từ `pyvi`** đồng bộ hóa token giữa index và truy vấn, nâng `Hybrid RRF` (`P@5: 0.8433 → 0.8600`, `MRR@5: 0.8986 → 0.9172`) và đưa độ phủ gợi ý MMR vượt mốc 50%.
+> - **`Hybrid Linear (α=0.35)`** vượt trội cả BM25 đơn lẻ lẫn Semantic đơn lẻ trên mọi chỉ số tổng thể (`P@5 = 0.9133`, `R@5 = 0.2477`, `MRR@5 = 0.9783`, `nDCG@5 = 0.8472`, đặc biệt `no_diacritics_typo` đạt `nDCG@5 = 0.8306`) với độ trễ chỉ `63.3 ms`.
+> - **Cross-Encoder Reranker (`mmarco-mMiniLMv2`)** cải thiện mạnh nhóm `semantic_intent` (`MRR@5: 0.7689 → 0.8667`, `nDCG@5: 0.6266 → 0.6683`) nhưng tăng latency CPU lên `~1.22 s` và nhạy với truy vấn không dấu — nên giữ `RERANKER_ENABLED=false` mặc định trên CPU và bật theo nhu cầu (`rerank=true`).
+
 ### 2. Recommendation Quality (200 sản phẩm phân tầng / 10 danh mục, `K=5`)
 
 | Phương pháp | Cat P@5 *(baseline)* | Price-Tier P@5 (±35%) | ILD@5 (Đa dạng) | Catalog Coverage |
 |---|---:|---:|---:|---:|
 | `Cosine Top-K` *(trước làm sạch)* | 0.9950 | 0.5840 | 0.1222 | 46.81% (698/1,491) |
-| `Cosine Top-K` *(sau làm sạch)* | **0.9960** | 0.5788 | **0.1437 (+17.6%)** | **47.41% (705/1,487)** |
-| **`MMR Top-K (lambda=0.70)` *(sau làm sạch)*** | 0.9950 | **0.5879** | **0.1755 (+43.6% vs gốc)** | **48.96% (728/1,487)** |
+| `Cosine Top-K` *(sau làm sạch, chưa `pyvi`)* | 0.9960 | 0.5788 | 0.1437 (+17.6%) | 47.41% (705/1,487) |
+| `Cosine Top-K` *(sau làm sạch + `pyvi`)* | **0.9970** | **0.5990** | 0.1332 | 48.69% (724/1,487) |
+| `MMR Top-K (lambda=0.70)` *(chưa `pyvi`)* | 0.9950 | 0.5879 | **0.1755 (+43.6% vs gốc)** | 48.96% (728/1,487) |
+| **`MMR Top-K (lambda=0.70)` *(+ `pyvi`)*** | 0.9950 | **0.5899** | 0.1577 (+29.1% vs gốc) | **50.71% (754/1,487)** |
 
-> *Lưu ý:* `Cat P@5` được giữ làm baseline tham khảo vì có nguy cơ rò rỉ nhãn danh mục khi tên danh mục được đưa vào vector embedding. Kết hợp **làm sạch dữ liệu + MMR Top-K** giúp **tăng độ đa dạng nội danh sách ILD@5 từ `0.1222` lên `0.1755` (+43.6%)** và **mở rộng độ phủ danh mục lên 728/1,487 sản phẩm**.
+> *Lưu ý:* `Cat P@5` được giữ làm baseline tham khảo vì có nguy cơ rò rỉ nhãn danh mục khi tên danh mục được đưa vào vector embedding. Kết hợp **làm sạch dữ liệu + tách từ `pyvi` + MMR Top-K** đạt **Catalog Coverage `50.71%` (754/1,487 SP)** và tăng mạnh `Price-Tier P@5` của Cosine lên **`0.5990`**.
 
 ---
 
