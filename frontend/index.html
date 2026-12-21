@@ -3,75 +3,161 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Hệ thống Tìm kiếm Thông minh</title>
+    <title>DeepSuggest — Hệ thống Tìm kiếm Thông minh</title>
     <link rel="stylesheet" href="style.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
 </head>
 <body>
 
-    <nav class="main-nav">
-        <div class="container">
-            <button id="nav-tab-app" class="nav-tab active" data-tab="app-content">
-                <i class="fas fa-search"></i> Sử dụng
-            </button>
-            <button id="nav-tab-doc" class="nav-tab" data-tab="doc-content">
-                <i class="fas fa-book-open"></i> Hướng dẫn & Kiến trúc
-            </button>
+    <nav class="main-nav" aria-label="Điều hướng chính">
+        <div class="container nav-inner">
+            <div class="nav-tabs">
+                <button id="nav-tab-app" class="nav-tab active" data-tab="app-content" type="button">
+                    <i class="fas fa-search"></i> Sử dụng
+                </button>
+                <button id="nav-tab-doc" class="nav-tab" data-tab="doc-content" type="button">
+                    <i class="fas fa-book-open"></i> Hướng dẫn &amp; Kiến trúc
+                </button>
+            </div>
+            <div id="health-indicator" class="health-indicator status-checking" title="Đang kiểm tra trạng thái Backend..." aria-live="polite">
+                <span class="status-dot" aria-hidden="true"></span>
+                <span class="status-text">Đang kiểm tra...</span>
+            </div>
         </div>
     </nav>
 
     <div id="app-content" class="tab-content active">
-        <header>
+        <header class="app-header">
             <div class="container header-content">
                 <h1>
-                    <a href="#" class="home-link" id="home-link-app" aria-label="Tải lại trang">
-                        <i class="fas fa-bolt"></i> Cửa hàng Điện tử
+                    <a href="#" class="home-link" id="home-link-app" aria-label="Tải lại trang chủ">
+                        <i class="fas fa-bolt"></i> DeepSuggest Store
                     </a>
                 </h1>
-                <form id="search-form">
+                <form id="search-form" role="search">
                     <select id="category-select" aria-label="Chọn loại sản phẩm">
                         <option value="">-- Tất cả loại --</option>
                     </select>
-                    <input type="search" id="search-input" placeholder="Tìm laptop, tai nghe..." aria-label="Nhập từ khóa tìm kiếm">
-                    <button type="submit" aria-label="Tìm kiếm"><i class="fas fa-search"></i></button>
+                    <input type="search" id="search-input" placeholder="Tìm laptop mỏng nhẹ dưới 20 triệu..." aria-label="Nhập từ khóa hoặc mô tả tìm kiếm" autocomplete="off">
+                    <button type="submit" aria-label="Tìm kiếm"><i class="fas fa-search"></i> Tìm</button>
                 </form>
             </div>
         </header>
-                
+
+        <!-- Quick Price Filter Bar -->
+        <div class="price-filter-section" aria-label="Bộ lọc nhanh theo khoảng giá">
+            <div class="container price-filter-inner">
+                <div class="price-filter-row">
+                    <span class="filter-label"><i class="fas fa-tag"></i> Khoảng giá:</span>
+                    <div class="price-buttons-container" role="group" aria-label="Chọn nhanh khoảng giá">
+                        <button type="button" class="price-btn active" data-price-range="">Tất cả</button>
+                        <button type="button" class="price-btn" data-price-range="0-5">Dưới 5tr</button>
+                        <button type="button" class="price-btn" data-price-range="5-10">5–10tr</button>
+                        <button type="button" class="price-btn" data-price-range="10-15">10–15tr</button>
+                        <button type="button" class="price-btn" data-price-range="15-20">15–20tr</button>
+                        <button type="button" class="price-btn" data-price-range="20-30">20–30tr</button>
+                        <button type="button" class="price-btn" data-price-range="30+">Trên 30tr</button>
+                    </div>
+                </div>
+                <div class="price-custom-row">
+                    <div class="custom-price-inputs">
+                        <label for="price-min-input" class="sr-only">Giá tối thiểu (triệu đồng)</label>
+                        <input type="number" id="price-min-input" min="0" step="0.5" placeholder="Từ (triệu)" inputmode="decimal">
+                        <span class="price-sep">–</span>
+                        <label for="price-max-input" class="sr-only">Giá tối đa (triệu đồng)</label>
+                        <input type="number" id="price-max-input" min="0" step="0.5" placeholder="Đến (triệu)" inputmode="decimal">
+                        <button type="button" id="apply-custom-price" class="price-action-btn apply-btn">Áp dụng</button>
+                    </div>
+                    <button type="button" id="clear-price-filter" class="price-btn clear-btn" title="Xóa bộ lọc giá">
+                        <i class="fas fa-times"></i> Xóa lọc giá
+                    </button>
+                </div>
+            </div>
+        </div>
 
         <main class="container">
-            <section id="keyword-results-section" aria-live="polite" style="display: none;">
-                <h2 id="keyword-results-title">Kết quả tìm kiếm</h2>
-                <div id="keyword-results-grid" class="product-grid"></div>
-                <p id="keyword-message" class="message"></p>
-                </section>
+            <!-- Search Mode Switcher & Detected Filter Chips -->
+            <div class="search-toolbar">
+                <div class="mode-switcher" role="group" aria-label="Chế độ tìm kiếm">
+                    <button type="button" id="mode-btn-hybrid" class="mode-btn active" data-mode="hybrid" aria-pressed="true">
+                        <i class="fas fa-layer-group"></i> Tìm kiếm Hợp nhất (Hybrid RRF)
+                    </button>
+                    <button type="button" id="mode-btn-compare" class="mode-btn" data-mode="compare" aria-pressed="false">
+                        <i class="fas fa-columns"></i> So sánh (Keyword vs. Semantic)
+                    </button>
+                </div>
+                <div id="price-validation-msg" class="inline-warning" role="alert" style="display: none;"></div>
+            </div>
 
-            <section id="semantic-suggestions-section" style="display: none;">
-                <h2 id="semantic-title"><i class="fas fa-lightbulb"></i> Gợi ý liên quan</h2>
-                <div id="semantic-suggestions-grid" class="product-grid suggestions-grid"></div>
-                <p id="semantic-message" class="message"></p>
+            <div id="active-filters-bar" class="active-filters-bar" aria-live="polite" style="display: none;"></div>
+
+            <!-- Hybrid Unified Results -->
+            <section id="hybrid-results-section" aria-live="polite" style="display: none;">
+                <div class="section-header-row">
+                    <h2 id="hybrid-results-title"><i class="fas fa-layer-group"></i> Kết quả tìm kiếm Hợp nhất (Hybrid RRF)</h2>
+                    <span id="hybrid-meta" class="section-meta"></span>
+                </div>
+                <div id="hybrid-results-grid" class="product-grid"></div>
+                <p id="hybrid-message" class="message"></p>
             </section>
 
-            <section id="all-products-section">
-                <h2><i class="fas fa-th-large"></i> Khám phá Sản phẩm</h2>
-                <div id="product-grid" class="product-grid">
-                    <p class="message">Đang tải sản phẩm...</p>
+            <!-- Compare Mode: Side-by-side Keyword vs Semantic -->
+            <section id="compare-results-section" aria-live="polite" style="display: none;">
+                <div class="compare-grid">
+                    <div id="keyword-results-section" class="compare-column">
+                        <div class="section-header-row">
+                            <h2 id="keyword-results-title"><i class="fas fa-key"></i> Từ khóa (BM25)</h2>
+                        </div>
+                        <div id="keyword-results-grid" class="product-grid compare-product-grid"></div>
+                        <p id="keyword-message" class="message"></p>
+                    </div>
+
+                    <div id="semantic-suggestions-section" class="compare-column">
+                        <div class="section-header-row">
+                            <h2 id="semantic-title"><i class="fas fa-brain"></i> Ngữ nghĩa (kNN Semantic)</h2>
+                        </div>
+                        <div id="semantic-suggestions-grid" class="product-grid compare-product-grid"></div>
+                        <p id="semantic-message" class="message"></p>
+                    </div>
                 </div>
-                <button id="load-more-products" class="load-more-btn" style="display: none;">Tải thêm</button>
+            </section>
+
+            <!-- Category Browse Results (with proper pagination) -->
+            <section id="category-results-section" aria-live="polite" style="display: none;">
+                <div class="section-header-row">
+                    <h2 id="category-results-title"><i class="fas fa-folder-open"></i> Sản phẩm theo danh mục</h2>
+                </div>
+                <div id="category-results-grid" class="product-grid"></div>
+                <p id="category-message" class="message"></p>
+                <button id="load-more-category" class="load-more-btn" type="button" style="display: none;">Tải thêm</button>
+            </section>
+
+            <!-- All Products Discovery -->
+            <section id="all-products-section">
+                <div class="section-header-row">
+                    <h2><i class="fas fa-th-large"></i> Khám phá Sản phẩm</h2>
+                </div>
+                <div id="product-grid" class="product-grid">
+                    <p class="message"><i class="fas fa-spinner fa-spin"></i> Đang tải sản phẩm...</p>
+                </div>
+                <button id="load-more-products" class="load-more-btn" type="button" style="display: none;">Tải thêm</button>
             </section>
         </main>
 
         <footer>
-            <div class="container"><p>&copy; 2025 - Demo Tốt nghiệp</p></div>
+            <div class="container">
+                <p>&copy; 2026 DeepSuggest — Nguyễn Văn Nhi | Hệ thống Tìm kiếm &amp; Gợi ý Sản phẩm Điện tử</p>
+            </div>
         </footer>
     </div>
+
     <div id="doc-content" class="tab-content">
-        <header>
+        <header class="app-header">
             <div class="container header-content">
-                <h1><i class="fas fa-book-open"></i> Hướng dẫn & Kiến trúc hệ thống</h1>
+                <h1><i class="fas fa-book-open"></i> Hướng dẫn &amp; Kiến trúc hệ thống</h1>
             </div>
         </header>
 
@@ -80,7 +166,7 @@
                 <h3>Thông tin dự án</h3>
                 <ul class="sidebar-nav">
                     <li><a href="#doc-section-1"><i class="fas fa-code"></i> Source Code</a></li>
-                    <li><a href="#doc-section-2"><i class="fas fa-users"></i> Người thực hiện</a></li>
+                    <li><a href="#doc-section-2"><i class="fas fa-user"></i> Tác giả</a></li>
                     <li><a href="#doc-section-3"><i class="fas fa-tasks"></i> Cách sử dụng</a></li>
                     <li><a href="#doc-section-4"><i class="fas fa-cogs"></i> Công nghệ sử dụng</a></li>
                     <li><a href="#doc-section-5"><i class="fas fa-project-diagram"></i> Kiến trúc hệ thống</a></li>
@@ -90,70 +176,69 @@
             <main class="doc-main-content">
                 <section id="doc-section-1">
                     <h2><i class="fas fa-code"></i> 1. Source Code</h2>
-                    <p>Mã nguồn của dự án được lưu trữ trên nền tảng GitHub. Bạn có thể truy cập tại đây:</p>
-                        <p>
-                            <a href="https://github.com/GiangSon-5/DeepSuggest_Elasticsearch"
-                            target="_blank"
-                            class="doc-link"
-                            style="font-size: 1.3em; font-weight: bold;">
-                                <i class="fab fa-github" style="font-size: 1.4em; vertical-align: middle;"></i>
-                                GitHub Repository
-                            </a>
-                        </p>
+                    <p>Mã nguồn của dự án được lưu trữ trên GitHub:</p>
+                    <p>
+                        <a href="https://github.com/nguyenvannhi242/TTTN-DeepSuggest-ElasticSearch"
+                           target="_blank"
+                           rel="noopener noreferrer"
+                           class="doc-link"
+                           style="font-size: 1.2em; font-weight: bold;">
+                            <i class="fab fa-github" style="font-size: 1.3em; vertical-align: middle;"></i>
+                            github.com/nguyenvannhi242/TTTN-DeepSuggest-ElasticSearch
+                        </a>
+                    </p>
                 </section>
-                
+
                 <hr>
+
                 <section id="doc-section-2">
-                    <h2><i class="fas fa-users"></i> 2. Người thực hiện</h2>
-                    <p>Dự án được phát triển bởi nhóm sinh viên:</p>
+                    <h2><i class="fas fa-user"></i> 2. Tác giả</h2>
+                    <p>Dự án được thiết kế và phát triển bởi:</p>
                     <ul>
-                        <li><strong>Giang Sơn</strong> - (MSSV) - Phụ trách...</li>
-                        <li><strong>Văn Nhi</strong> - (MSSV) - Phụ trách...</li>
+                        <li><strong>Nguyễn Văn Nhi</strong></li>
                     </ul>
                 </section>
 
                 <hr>
 
                 <section id="doc-section-3" class="usage-section">
-                    
                     <h2><i class="fas fa-tasks"></i> 3. Cách sử dụng</h2>
-                    <p>Hệ thống hỗ trợ <strong>3 kiểu tìm kiếm chính</strong>:</p>
+                    <p>Hệ thống hỗ trợ tìm kiếm thông minh đa chế độ và gợi ý sản phẩm đa dạng:</p>
 
                     <div class="usage-card">
                         <div class="usage-item">
-                        <i class="fas fa-list"></i>
-                        <div>
-                            <strong>Tìm kiếm theo Category:</strong>
-                            <p>Chọn một mục trong dropdown (ví dụ: "Tivi") và bấm nút Tìm. Hệ thống sẽ liệt kê tất cả sản phẩm thuộc category đó.</p>
-                        </div>
-                        </div>
-
-                        <div class="usage-item">
-                        <i class="fas fa-key"></i>
-                        <div>
-                            <strong>Tìm kiếm theo Từ khóa:</strong>
-                            <p>Gõ một từ khóa (ví dụ: "Dell XPS") và bấm Tìm. Hệ thống sẽ hiển thị các sản phẩm có <em>khớp từ khóa</em> trong tên hoặc mô tả.</p>
-                        </div>
+                            <i class="fas fa-layer-group"></i>
+                            <div>
+                                <strong>Tìm kiếm Hợp nhất — Hybrid Search (BM25 + kNN RRF):</strong>
+                                <p>Chế độ mặc định kết hợp xếp hạng từ khóa (BM25) và ngữ nghĩa vector (kNN) bằng thuật toán <em>Reciprocal Rank Fusion (RRF)</em>, kèm nhãn giải thích thứ hạng của từng nguồn (ví dụ: <code>Khớp từ khóa (#1) + Ngữ nghĩa (#2)</code>).</p>
+                            </div>
                         </div>
 
                         <div class="usage-item">
-                        <i class="fas fa-brain"></i>
-                        <div>
-                            <strong>Tìm kiếm Ngữ nghĩa (Semantic):</strong>
-                            <p>Gõ một cụm từ mô tả ý nghĩa (ví dụ: "máy tính mỏng nhẹ pin trâu") và bấm Tìm. Hệ thống sẽ hiển thị sản phẩm <em>khớp từ khóa</em> và các sản phẩm <em>liên quan ngữ nghĩa</em> (ví dụ: MacBook Air).</p>
-                        </div>
+                            <i class="fas fa-filter"></i>
+                            <div>
+                                <strong>Hiểu truy vấn giá tiếng Việt (NLP Query Parser):</strong>
+                                <p>Gõ trực tiếp ngôn ngữ tự nhiên như <em>&ldquo;laptop mỏng nhẹ dưới 20 triệu&rdquo;</em> hoặc dùng thanh lọc giá nhanh phía trên. Hệ thống tự động tách từ khóa sạch và áp dụng <em>Pre-filtering</em> theo khoảng giá, hiển thị rõ qua các thẻ chip lọc.</p>
+                            </div>
                         </div>
 
                         <div class="usage-item">
-                        <i class="fas fa-clone"></i>
-                        <div>
-                            <strong>Xem gợi ý tương tự:</strong>
-                            <p>Click "Chi tiết" để mở modal hiển thị 5 sản phẩm tương tự nhất dựa trên vector embedding.</p>
+                            <i class="fas fa-columns"></i>
+                            <div>
+                                <strong>Chế độ So sánh (Keyword vs. Semantic):</strong>
+                                <p>Chuyển sang tab <em>So sánh</em> để quan sát song song kết quả BM25 truyền thống và kNN vector ngữ nghĩa trên cùng một truy vấn, giúp kiểm chứng hiệu quả của Hybrid RRF.</p>
+                            </div>
                         </div>
+
+                        <div class="usage-item">
+                            <i class="fas fa-clone"></i>
+                            <div>
+                                <strong>Gợi ý tương tự có tính đa dạng (MMR) &amp; giải thích:</strong>
+                                <p>Nhấn <em>Chi tiết</em> trên sản phẩm để mở hộp thoại xem mô tả và 5 gợi ý liên quan đã được đa dạng hóa bằng thuật toán <em>Maximal Marginal Relevance (MMR)</em> kèm giá và lý do gợi ý. Lượt quan tâm được chống trùng theo phiên (<code>client_id</code>).</p>
+                            </div>
                         </div>
                     </div>
                 </section>
-
 
                 <hr>
 
@@ -161,73 +246,74 @@
                     <h2><i class="fas fa-cogs"></i> 4. Công nghệ sử dụng</h2>
                     <div class="tech-stack">
                         <div>
-                            <h3><i class="fas fa-server"></i> Backend</h3>
+                            <h3><i class="fas fa-server"></i> Backend &amp; AI</h3>
                             <ul>
-                                <li><strong>Python 3.10:</strong> Ngôn ngữ lập trình chính.</li>
-                                <li><strong>FastAPI:</strong> Framework để xây dựng API hiệu năng cao.</li>
-                                <li><strong>Elasticsearch 8.x:</strong> Cỗ máy tìm kiếm (Search Engine).</li>
-                                <li><strong>Sentence-Transformers:</strong> Thư viện AI cho embedding.</li>
-                                <li><strong>Mô hình:</strong> `vietnamese-bi-encoder` (BKAI).</li>
+                                <li><strong>Python &amp; FastAPI:</strong> Xây dựng REST API bất đồng bộ, hiệu năng cao.</li>
+                                <li><strong>Elasticsearch 8.x:</strong> Lưu trữ, BM25 full-text &amp; kNN HNSW vector search với pre-filtering.</li>
+                                <li><strong>Vietnamese Query Parser:</strong> Trích xuất tự động ràng buộc giá và từ khóa sạch từ truy vấn tiếng Việt.</li>
+                                <li><strong>Word Segmentation &amp; Embedding:</strong> Tách từ tiếng Việt trước khi mã hóa bằng mô hình <code>bkai-foundation-models/vietnamese-bi-encoder</code>.</li>
+                                <li><strong>Hybrid RRF &amp; MMR:</strong> Hợp nhất xếp hạng BM25 + kNN (tùy chọn reranker) và đa dạng hóa gợi ý.</li>
                             </ul>
                         </div>
                         <div>
                             <h3><i class="fas fa-desktop"></i> Frontend</h3>
                             <ul>
-                                <li><strong>HTML5:</strong> Cấu trúc trang web.</li>
-                                <li><strong>CSS3:</strong> Thiết kế giao diện.</li>
-                                <li><strong>JavaScript (Vanilla):</strong> Xử lý logic phía client.</li>
-                                <li><strong>MicroModal.js:</strong> Thư viện hiển thị cửa sổ chi tiết.</li>
+                                <li><strong>HTML5 / CSS3 / Vanilla JS:</strong> Giao diện responsive, nhẹ, không phụ thuộc framework nặng.</li>
+                                <li><strong>Bảo mật XSS:</strong> Toàn bộ dữ liệu động được thoát ký tự HTML và kiểm tra URL an toàn trước khi hiển thị.</li>
+                                <li><strong>MicroModal.js:</strong> Hộp thoại xem chi tiết sản phẩm và danh sách gợi ý.</li>
+                                <li><strong>Click Deduplication:</strong> Lưu định danh <code>client_id</code> bền vững trong <code>localStorage</code>.</li>
                             </ul>
                         </div>
                         <div>
-                            <h3><i class="fab fa-docker"></i> Infrastructure</h3>
+                            <h3><i class="fab fa-docker"></i> Hạ tầng</h3>
                             <ul>
-                                <li><strong>Docker & Docker Compose:</strong> Đóng gói và chạy các dịch vụ (ES, Backend, Kibana).</li>
-                                <li><strong>Kibana:</strong> Giao diện quản lý và trực quan hóa dữ liệu trong Elasticsearch.</li>
+                                <li><strong>Docker &amp; Docker Compose:</strong> Đóng gói dịch vụ Elasticsearch, Backend API và Kibana.</li>
+                                <li><strong>Kibana:</strong> Giám sát chỉ mục, kiểm thử truy vấn và trực quan hóa dữ liệu.</li>
+                                <li><strong>Health Check:</strong> Theo dõi trạng thái kết nối ES, mô hình embedding và reranker theo thời gian thực.</li>
                             </ul>
                         </div>
                     </div>
                 </section>
 
                 <hr>
-                
+
                 <section id="doc-section-5">
                     <h2><i class="fas fa-project-diagram"></i> 5. Kiến trúc hệ thống</h2>
-                    <p>Hệ thống được thiết kế theo kiến trúc hướng dịch vụ (SOA) và triển khai hoàn toàn trên nền tảng Docker.</p>
+                    <p>Hệ thống được thiết kế theo kiến trúc hướng dịch vụ (SOA) với hai luồng xử lý tách biệt:</p>
+
                     <div class="arch-flow-box">
-                    <h3><i class="fas fa-database"></i> Luồng Offline (Chuẩn bị dữ liệu)</h3>
-                    <div class="flow-container">
-                        <div class="flow-step">CSV/XLSX</div>
-                        <i class="fas fa-arrow-right"></i>
-                        <div class="flow-step">Python Script<br><small>Preprocess</small></div>
-                        <i class="fas fa-arrow-right"></i>
-                        <div class="flow-step">Python Script<br><small>Embedding<br>(Vietnamese-Bi-Encoder)</small></div>
-                        <i class="fas fa-arrow-right"></i>
-                        <div class="flow-step">Python Script<br><small>Nạp vào Elasticsearch</small></div>
-                    </div>
+                        <h3><i class="fas fa-database"></i> Luồng Offline (Tiền xử lý &amp; Đánh chỉ mục)</h3>
+                        <div class="flow-container">
+                            <div class="flow-step">Dữ liệu sản phẩm<br><small>CSV / XLSX</small></div>
+                            <i class="fas fa-arrow-right"></i>
+                            <div class="flow-step">Chuẩn hóa &amp; Tách từ<br><small>Vietnamese Segmenter</small></div>
+                            <i class="fas fa-arrow-right"></i>
+                            <div class="flow-step">Embedding Vector<br><small>vietnamese-bi-encoder</small></div>
+                            <i class="fas fa-arrow-right"></i>
+                            <div class="flow-step">Elasticsearch 8.x<br><small>BM25 + Dense Vector</small></div>
+                        </div>
                     </div>
 
                     <div class="arch-flow-box">
-                    <h3><i class="fas fa-globe"></i> Luồng Online (Người dùng tìm kiếm)</h3>
-                    <div class="flow-container">
-                        <div class="flow-step">User<br><small>(Browser)</small></div>
-                        <i class="fas fa-arrow-right"></i>
-                        <div class="flow-step">JavaScript<br><small>Gọi API</small></div>
-                        <i class="fas fa-arrow-right"></i>
-                        <div class="flow-step">Backend<br><small>(FastAPI)</small></div>
-                        <i class="fas fa-arrow-right"></i>
-                        <div class="flow-step">Elasticsearch</div>
-                        <i class="fas fa-arrow-right"></i>
-                        <div class="flow-step">Frontend<br><small>Hiển thị kết quả</small></div>
-                    </div>
+                        <h3><i class="fas fa-globe"></i> Luồng Online (Hybrid Search &amp; Recommendation)</h3>
+                        <div class="flow-container">
+                            <div class="flow-step">Người dùng<br><small>Browser UI</small></div>
+                            <i class="fas fa-arrow-right"></i>
+                            <div class="flow-step">Query Parser<br><small>Clean query &amp; giá</small></div>
+                            <i class="fas fa-arrow-right"></i>
+                            <div class="flow-step">ES Pre-filter<br><small>BM25 + kNN Vector</small></div>
+                            <i class="fas fa-arrow-right"></i>
+                            <div class="flow-step">RRF Fusion<br><small>(+ tùy chọn Rerank)</small></div>
+                            <i class="fas fa-arrow-right"></i>
+                            <div class="flow-step">Kết quả &amp; MMR<br><small>Giải thích trực quan</small></div>
+                        </div>
                     </div>
 
-                    
                     <div class="arch-diagram">
                         <h3><i class="fas fa-diagram-project"></i> Mô phỏng luồng xử lý</h3>
                         <div class="diagram-container">
-                            <img src="../imgs/flow.jpg" alt="System Architecture Flow" class="diagram-img">
-                            <p class="caption">Hình 5.1 - Mô phỏng luồng xử lý truy vấn trong hệ thống</p>
+                            <img src="../imgs/flow.jpg" alt="Sơ đồ luồng xử lý hệ thống DeepSuggest" class="diagram-img">
+                            <p class="caption">Hình 5.1 — Mô phỏng luồng xử lý truy vấn trong hệ thống DeepSuggest</p>
                         </div>
                     </div>
                 </section>
@@ -235,25 +321,28 @@
         </div>
 
         <footer>
-            <div class="container"><p>Trang Hướng dẫn & Kiến trúc</p></div>
+            <div class="container">
+                <p>&copy; 2026 DeepSuggest — Nguyễn Văn Nhi | Trang Hướng dẫn &amp; Kiến trúc</p>
+            </div>
         </footer>
     </div>
+
     <div id="product-modal" class="modal" aria-hidden="true">
         <div class="modal-overlay" tabindex="-1" data-micromodal-close></div>
         <div class="modal-container" role="dialog" aria-modal="true" aria-labelledby="modal-title">
             <header class="modal-header">
-                <h2 class="modal-title" id="modal-title">Chi tiết</h2>
-                <button class="modal-close" aria-label="Đóng" data-micromodal-close><i class="fas fa-times"></i></button>
+                <h2 class="modal-title" id="modal-title">Chi tiết sản phẩm</h2>
+                <button type="button" class="modal-close" aria-label="Đóng" data-micromodal-close><i class="fas fa-times"></i></button>
             </header>
             <main class="modal-content" id="modal-content-main">
                 <div class="modal-product-details"><p>Đang tải...</p></div>
                 <aside class="modal-recommendations">
-                    <h3>Sản phẩm tương tự</h3>
+                    <h3><i class="fas fa-magic"></i> Sản phẩm tương tự (MMR)</h3>
                     <div id="modal-recommendation-list"><p>Đang tải...</p></div>
                 </aside>
             </main>
             <footer class="modal-footer">
-                <button class="modal-btn" data-micromodal-close aria-label="Đóng">Đóng</button>
+                <button type="button" class="modal-btn" data-micromodal-close aria-label="Đóng">Đóng</button>
             </footer>
         </div>
     </div>

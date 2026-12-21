@@ -223,3 +223,6 @@ Thumbs.db
 # Private Project Logs
 LOG.md
 docs/LOG.md
+
+# Evaluation outputs
+eval/results/

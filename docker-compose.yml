@@ -25,22 +25,40 @@ services:
       - "8001:8000"
     environment:
       - ELASTICSEARCH_HOST=http://elasticsearch:9200
+      - INDEX_NAME=${INDEX_NAME:-products}
+      - MODEL_NAME=${MODEL_NAME:-bkai-foundation-models/vietnamese-bi-encoder}
+      - VECTOR_DIM=${VECTOR_DIM:-768}
+      - USE_VI_WORD_SEGMENTATION=${USE_VI_WORD_SEGMENTATION:-true}
+      - HYBRID_RRF_K=${HYBRID_RRF_K:-60}
+      - HYBRID_BM25_WEIGHT=${HYBRID_BM25_WEIGHT:-0.45}
+      - HYBRID_KNN_WEIGHT=${HYBRID_KNN_WEIGHT:-0.55}
+      - RERANKER_ENABLED=${RERANKER_ENABLED:-false}
+      - RERANKER_MODEL=${RERANKER_MODEL:-BAAI/bge-reranker-v2-m3}
+      - CORS_ORIGINS=${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000,http://localhost:5500,http://127.0.0.1:5500,null}
+    volumes:
+      - hf-cache:/app/.cache/huggingface
     depends_on:
       elasticsearch:
-        condition: service_healthy 
+        condition: service_healthy
     networks:
       - re-net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -f http://localhost:8000/health || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+      start_period: 90s
 
   kibana:
-    image: kibana:8.11.4 
+    image: kibana:8.11.4
     container_name: kibana
     ports:
-      - "5601:5601" 
+      - "5601:5601"
     environment:
-      - ELASTICSEARCH_HOSTS=["http://elasticsearch:9200"] 
+      - ELASTICSEARCH_HOSTS=["http://elasticsearch:9200"]
     depends_on:
       elasticsearch:
-        condition: service_healthy 
+        condition: service_healthy
     networks:
       - re-net
 
@@ -50,4 +68,6 @@ networks:
 
 volumes:
   es-data:
+    driver: local
+  hf-cache:
     driver: local
