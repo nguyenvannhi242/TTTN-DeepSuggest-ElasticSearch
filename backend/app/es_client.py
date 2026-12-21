@@ -1,356 +1,755 @@
-import os
-from elasticsearch import Elasticsearch, helpers
-from dotenv import load_dotenv
-import asyncio
-import json
-from sentence_transformers import SentenceTransformer
-import random
-from datetime import datetime 
-import sys
+"""Elasticsearch client wrapper for hybrid search, kNN recommendations, and analytics."""
 
-# --- Phần tải model  ---
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from datetime import UTC, datetime
+from typing import Any
+
+from .config import Settings, get_settings
+from .fusion import (
+    build_recommendation_explanation,
+    mmr_diversify,
+    reciprocal_rank_fusion,
+    weighted_linear_fusion,
+)
+from .query_parser import merge_price_bounds, parse_query
+from .reranker import CrossEncoderReranker
+from .text_utils import prepare_text_for_model
+
 try:
-    EMBEDDING_MODEL_NAME = os.getenv('MODEL_NAME', 'bkai-foundation-models/vietnamese-bi-encoder') 
-    embedding_model = SentenceTransformer(EMBEDDING_MODEL_NAME, device='cpu')
-    print(f"✅ Tải mô hình embedding '{EMBEDDING_MODEL_NAME}' thành công.")
-except Exception as e:
-    print(f"❌ LỖI NGHIÊM TRỌNG: Không thể tải mô hình embedding: {e}")
-    embedding_model = None
+    from elasticsearch import Elasticsearch
+except ImportError:  # pragma: no cover - optional in offline unit-test envs
+    Elasticsearch = None  # type: ignore[assignment,misc]
 
-load_dotenv()
+logger = logging.getLogger(__name__)
+
+_EMBEDDING_FIELD = "product_embedding"
+_SOURCE_EXCLUDE_EMBEDDING: dict[str, list[str]] = {"excludes": [_EMBEDDING_FIELD]}
+_CLICK_CACHE_PRUNE_THRESHOLD = 1000
+
 
 class ESClient:
-    def __init__(self):
-        host = os.getenv("ELASTICSEARCH_HOST", "http://localhost:9200")
-        self.product_index = os.getenv("INDEX_NAME", "products") 
-        self.log_index = "click_logs" 
-        try:
-            self.client = Elasticsearch(
-                hosts=[host], verify_certs=False, ssl_show_warn=False, request_timeout=30
-            )
-            if not self.client.ping(): raise ConnectionError("ES ping failed.")
-            print(f"✅ Kết nối ES thành công tại {host}")
-        except Exception as e: print(f"❌ Lỗi kết nối ES: {e}"); raise
+    """Thread-safe Elasticsearch + ML model facade with dependency injection support."""
 
-    # === HÀM GHI LOG CLICK   ===
-    def log_click(self, product_id: str):
-        """Ghi một sự kiện click (đồng bộ - sync)"""
-        try:
-            log_document = {
-                "product_id": product_id, 
-                "timestamp": datetime.utcnow()
-            }
-            self.client.index(
-                index=self.log_index,
-                document=log_document,
-                refresh="wait_for" 
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        client: Any = None,
+        embedding_model: Any = None,
+        reranker: Any = None,
+    ) -> None:
+        """Initialize client state without connecting to ES or loading ML weights."""
+        self.settings = settings or get_settings()
+        self.product_index = self.settings.index_name
+        self.log_index = self.settings.click_log_index
+        self.client = client
+        self.embedding_model = embedding_model
+        self.reranker = reranker
+        self._recent_clicks: dict[tuple[str, str], float] = {}
+        self._click_lock = threading.Lock()
+
+    def connect(self) -> bool:
+        """Connect to Elasticsearch (if no client was injected) and verify with ping."""
+        if self.client is None:
+            if Elasticsearch is None:
+                raise RuntimeError(
+                    "The 'elasticsearch' package is not installed in this environment."
+                )
+            self.client = Elasticsearch(
+                hosts=[self.settings.elasticsearch_host],
+                verify_certs=False,
+                ssl_show_warn=False,
+                request_timeout=self.settings.es_request_timeout,
             )
+
+        if not self.client.ping():
+            raise ConnectionError(
+                f"Failed to ping Elasticsearch at {self.settings.elasticsearch_host}"
+            )
+        logger.info("Connected to Elasticsearch at %s", self.settings.elasticsearch_host)
+        return True
+
+    def load_embedding_model(self) -> bool:
+        """Lazy-load the sentence-transformers bi-encoder model onto CPU."""
+        if self.embedding_model is not None:
             return True
-        except Exception as e:
-            print(f"❌ Lỗi log_click: {e}")
+        try:
+            from sentence_transformers import SentenceTransformer
+
+            self.embedding_model = SentenceTransformer(self.settings.model_name, device="cpu")
+            logger.info("Loaded embedding model '%s'.", self.settings.model_name)
+            return True
+        except Exception as exc:
+            logger.error("Failed to load embedding model '%s': %s", self.settings.model_name, exc)
+            self.embedding_model = None
             return False
 
-    # === HÀM LẤY SỐ LƯỢT CLICK   ===
-    def get_product_ratings(self, product_ids: list[str]) -> dict:
+    def load_reranker(self) -> bool:
+        """Initialize and load the optional Cross-Encoder reranker if enabled."""
+        if self.reranker is None:
+            self.reranker = CrossEncoderReranker(
+                model_name=self.settings.reranker_model,
+                enabled=self.settings.reranker_enabled,
+                device="cpu",
+            )
+        return bool(self.reranker.load())
+
+    def close(self) -> None:
+        """Close the underlying Elasticsearch transport if open."""
+        if self.client is None:
+            return
+        close_fn = getattr(self.client, "close", None)
+        if callable(close_fn):
+            try:
+                close_fn()
+                logger.info("Closed Elasticsearch client connection.")
+            except Exception as exc:
+                logger.warning("Error while closing Elasticsearch client: %s", exc)
+
+    def is_connected(self) -> bool:
+        """Return True if the Elasticsearch client is initialized and responds to ping."""
+        if self.client is None:
+            return False
+        try:
+            return bool(self.client.ping())
+        except Exception as exc:
+            logger.warning("Elasticsearch ping failed: %s", exc)
+            return False
+
+    @property
+    def has_embedding_model(self) -> bool:
+        """Return True when the bi-encoder embedding model is loaded."""
+        return self.embedding_model is not None
+
+    @property
+    def has_reranker(self) -> bool:
+        """Return True when the optional Cross-Encoder reranker is ready."""
+        return bool(self.reranker is not None and getattr(self.reranker, "is_ready", False))
+
+    @staticmethod
+    def _is_empty_or_wildcard(query_text: str | None) -> bool:
+        if not query_text:
+            return True
+        stripped = query_text.strip()
+        return not stripped or stripped == "*"
+
+    @staticmethod
+    def _build_es_filters(
+        category_filter: str | None,
+        price_min: int | None,
+        price_max: int | None,
+    ) -> list[dict[str, Any]]:
+        """Build Elasticsearch ``bool.filter`` clauses for category and VND price range."""
+        filters: list[dict[str, Any]] = []
+        if category_filter and category_filter.strip():
+            filters.append({"term": {"category": category_filter.strip()}})
+
+        range_spec: dict[str, int] = {}
+        if price_min is not None:
+            range_spec["gte"] = int(price_min)
+        if price_max is not None:
+            range_spec["lte"] = int(price_max)
+        if range_spec:
+            filters.append({"range": {"price": range_spec}})
+
+        return filters
+
+    def _prune_recent_clicks(self, now: float, cooldown: float) -> None:
+        if len(self._recent_clicks) < _CLICK_CACHE_PRUNE_THRESHOLD:
+            return
+        expired = [key for key, ts in self._recent_clicks.items() if (now - ts) >= cooldown]
+        for key in expired:
+            self._recent_clicks.pop(key, None)
+
+    def log_click(self, product_id: str, client_id: str | None = None) -> str:
+        """Record a click event with in-memory TTL spam deduplication.
+
+        Returns ``"logged"``, ``"deduplicated"``, or ``"error"``.
+        """
+        pid = str(product_id)
+        cid_clean = (client_id or "").strip() or None
+        dedup_key = (pid, cid_clean or "anonymous")
+        cooldown = max(0, int(self.settings.click_spam_cooldown_seconds))
+
+        now = time.monotonic()
+        with self._click_lock:
+            if cooldown > 0:
+                self._prune_recent_clicks(now, cooldown)
+                last_seen = self._recent_clicks.get(dedup_key)
+                if last_seen is not None and (now - last_seen) < cooldown:
+                    logger.debug("Deduplicated click for product=%s client=%s", pid, dedup_key[1])
+                    return "deduplicated"
+
+        if self.client is None:
+            logger.error("Cannot log click: Elasticsearch client is not initialized.")
+            return "error"
+
+        log_document: dict[str, Any] = {
+            "product_id": pid,
+            "client_id": cid_clean,
+            "timestamp": datetime.now(UTC).isoformat(),
+        }
+        try:
+            self.client.index(index=self.log_index, document=log_document, refresh=False)
+            if cooldown > 0:
+                with self._click_lock:
+                    self._recent_clicks[dedup_key] = now
+            return "logged"
+        except Exception as exc:
+            logger.error("Failed to log click for product '%s': %s", pid, exc)
+            return "error"
+
+    def get_product_ratings(self, product_ids: list[str]) -> dict[str, int]:
+        """Aggregate click counts per product ID from the click-log index."""
         if not product_ids:
             return {}
+        unique_ids = list(dict.fromkeys(str(pid) for pid in product_ids))
+        if self.client is None:
+            return {pid: 0 for pid in unique_ids}
+
         try:
             query_body = {
                 "size": 0,
-                "query": {"terms": {"product_id": product_ids}},
+                "query": {"terms": {"product_id": unique_ids}},
                 "aggs": {
                     "clicks_per_product": {
-                        "terms": {"field": "product_id", "size": len(product_ids)}
+                        "terms": {"field": "product_id", "size": len(unique_ids)}
                     }
-                }
+                },
             }
             res = self.client.search(index=self.log_index, body=query_body)
-            ratings_map = {}
-            buckets = res.get('aggregations', {}).get('clicks_per_product', {}).get('buckets', [])
+            ratings_map: dict[str, int] = {pid: 0 for pid in unique_ids}
+            buckets = (
+                res.get("aggregations", {}).get("clicks_per_product", {}).get("buckets", [])
+            )
             for bucket in buckets:
-                ratings_map[bucket['key']] = bucket['doc_count']
-            
-            for pid in product_ids:
-                if pid not in ratings_map:
-                    ratings_map[pid] = 0
+                ratings_map[str(bucket["key"])] = int(bucket["doc_count"])
             return ratings_map
-        except Exception as e:
-            print(f"❌ Lỗi get_product_ratings: {e}")
-            return {pid: 0 for pid in product_ids} 
+        except Exception as exc:
+            logger.warning("Failed to fetch product ratings: %s", exc)
+            return {pid: 0 for pid in unique_ids}
 
-    # === HÀM TIỆN ÍCH GHÉP SAO   ===
-    def _merge_ratings_to_hits(self, hits: list) -> list:
-        product_ids = [hit['_id'] for hit in hits]
-        if not product_ids:
+    def _merge_ratings_to_flat_hits(self, hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not hits:
             return hits
-        
-        ratings_map = self.get_product_ratings(product_ids)
-        
+        ratings_map = self.get_product_ratings([str(hit["_id"]) for hit in hits])
         for hit in hits:
-            hit['rating_count'] = ratings_map.get(hit['_id'], 0)
-        
+            hit["rating_count"] = ratings_map.get(str(hit["_id"]), 0)
         return hits
 
-    # === HÀM TRÍCH XUẤT KHOẢNG GIÁ TỪ QUERY ===
-    def extract_price_range_from_query(self, query_text):
-        """
-        Trích xuất khoảng giá từ query. Ví dụ:
-        - \"laptop dưới 10 triệu\" -> (0, 10_000_000)
-        - \"laptop 15-20 triệu\" -> (15_000_000, 20_000_000)
-        - \"máy tính 10 triệu\" -> (9_000_000, 11_000_000)  # xung quanh 10 triệu
-        - None nếu không tìm thấy giá
-        """
-        import re
-        text = query_text.lower().strip()
-        
-        # Mẫu: \"X-Y triệu\" hoặc \"từ X đến Y triệu\"
-        range_pattern = r'(\d+)\s*[-–]\s*(\d+)\s*triệu'
-        match = re.search(range_pattern, text)
-        if match:
-            min_val = int(match.group(1)) * 1_000_000
-            max_val = int(match.group(2)) * 1_000_000
-            print(f"   ✓ Tìm thấy khoảng giá: {min_val:,} - {max_val:,}")
-            return (min_val, max_val)
-        
-        # Mẫu: \"dưới X triệu\"
-        under_pattern = r'(?:dưới|ít hơn)\s+(\d+)\s*triệu'
-        match = re.search(under_pattern, text)
-        if match:
-            max_val = int(match.group(1)) * 1_000_000
-            print(f"   ✓ Tìm thấy 'dưới' {max_val:,}")
-            return (0, max_val)
-        
-        # Mẫu: \"trên X triệu\" hoặc \"hơn X triệu\"
-        above_pattern = r'(?:trên|hơn|tối thiểu)\s+(\d+)\s*triệu'
-        match = re.search(above_pattern, text)
-        if match:
-            min_val = int(match.group(1)) * 1_000_000
-            print(f"   ✓ Tìm thấy 'trên' {min_val:,}")
-            return (min_val, float('inf'))
-        
-        # Mẫu: \"khoảng X triệu\" hoặc chỉ \"X triệu\" (xung quanh giá đó)
-        around_pattern = r'(?:khoảng|chừng)?\s*(\d+)\s*triệu'
-        match = re.search(around_pattern, text)
-        if match:
-            center = int(match.group(1)) * 1_000_000
-            # Xung quanh ±1 triệu
-            print(f"   ✓ Tìm thấy xung quanh {center:,}")
-            return (max(0, center - 1_000_000), center + 1_000_000)
-        
-        print(f"   ✗ Không tìm thấy giá trong: {query_text}")
-        return None
-
-    # === HÀM LỌC SẢN PHẨM THEO GIÁ ===
-    def filter_by_price(self, products, price_range):
-        """
-        Lọc danh sách sản phẩm theo khoảng giá (min, max)
-        """
-        if not price_range:
-            return products
-        
-        min_price, max_price = price_range
-        filtered = []
-        for product in products:
-            price = product.get('price', 0)
-            if min_price <= price <= max_price:
-                filtered.append(product)
-        
-        print(f"   📊 Lọc giá: {len(products)} → {len(filtered)} sản phẩm (khoảng {min_price:,} - {max_price:,})")
-        return filtered
-
-    # --- HÀM KEYWORD SEARCH   ---
-    def keyword_search(self, index_name, query_text, category_filter=None, size=20, apply_price_filter=True, manual_price_range=None):
-        # Xử lý wildcard "*" - tìm kiếm toàn bộ (thường dùng khi chỉ filter giá)
-        is_wildcard = query_text == "*"
-        
-        if not query_text or (not is_wildcard and not query_text.strip()): 
-            return []
-        
-        keywords = [] if is_wildcard else query_text.split()
-        
-        # Trích xuất giá từ query hoặc sử dụng manual_price_range
-        price_range = manual_price_range
-        if not price_range and apply_price_filter:
-            price_range = self.extract_price_range_from_query(query_text)
-            if price_range:
-                print(f"💰 Phát hiện khoảng giá từ query: {price_range[0]:,} - {price_range[1]:,} VND")
-        elif price_range and apply_price_filter:
-            print(f"💰 Sử dụng khoảng giá manual: {price_range[0]:,} - {price_range[1]:,} VND")
-        
-        # Xây dựng query body
-        if is_wildcard:
-            # Wildcard: match all, chỉ filter theo category và price
-            query_body = {"size": size * 2, "query": {"bool": {"must": [{"match_all": {}}], "filter": []}}}
-        else:
-            # Keyword search
-            should_clauses = []
-            for keyword in keywords:
-                should_clauses.append({"match": {"name": {"query": keyword, "boost": 2}}})
-                should_clauses.append({"match": {"description": keyword}})
-            query_body = {"size": size * 2, "query": {"bool": {"should": should_clauses, "minimum_should_match": 1, "filter": []}}}
-        
-        if category_filter: 
-            query_body["query"]["bool"]["filter"].append({"term": {"category": category_filter}})
-
-        try:
-            print(f"🔍 Tìm kiếm Keyword (Keywords: {keywords if not is_wildcard else 'ALL'}, Category: {category_filter})...")
-            res = self.client.search(index=index_name, body=query_body)
-            hits = [{"_id": hit['_id'], **hit['_source']} for hit in res['hits']['hits']]
-            
-            # Lọc theo giá nếu có
-            if price_range:
-                hits = self.filter_by_price(hits, price_range)
-            
-            # Giới hạn kích thước cuối cùng
-            hits = hits[:size]
-            hits_with_ratings = self._merge_ratings_to_hits(hits)
-            
-            print(f"✅ Tìm thấy {len(hits_with_ratings)} kết quả Keyword (sau lọc giá).")
-            return hits_with_ratings
-        except Exception as e: 
-            print(f"❌ Lỗi Keyword Search: {e}"); return []
-
-    # --- HÀM SEMANTIC SUGGESTIONS   ---
-    async def semantic_search_suggestions(self, index_name, query_text, category_filter=None, k=5, apply_price_filter=True, manual_price_range=None):
-        # Không thể tạo embedding cho wildcard "*", nên skip semantic search
-        if query_text == "*":
-            print("⏭️ Bỏ qua semantic search cho wildcard query (không thể tạo embedding).")
-            return []
-        
-        if embedding_model is None: raise RuntimeError("Mô hình embedding chưa tải.")
-
-        text_to_embed = query_text
-        if category_filter:
-            text_to_embed = f"{category_filter} | {query_text}"
-        
-        # Trích xuất giá từ query hoặc sử dụng manual_price_range
-        price_range = manual_price_range
-        if not price_range and apply_price_filter:
-            price_range = self.extract_price_range_from_query(query_text)
-            if price_range:
-                print(f"💰 Phát hiện khoảng giá từ query: {price_range[0]:,} - {price_range[1]:,} VND")
-        elif price_range and apply_price_filter:
-            print(f"💰 Sử dụng khoảng giá manual: {price_range[0]:,} - {price_range[1]:,} VND")
-        
-        print(f"🧠 Đang tạo embedding (suggestions) cho: '{text_to_embed}'")
-        loop = asyncio.get_event_loop()
-        try:
-            query_vector_np = await loop.run_in_executor(None, embedding_model.encode, text_to_embed)
-            query_vector = query_vector_np.tolist()
-        except Exception as e: raise RuntimeError(f"❌ Lỗi tạo embedding: {e}")
-
-        knn_query = {"field": "product_embedding", "query_vector": query_vector, "k": k * 3, "num_candidates": 100}
-
-        try:
-            res = self.client.search(index=index_name, knn=knn_query, size=k * 3, _source=True)
-            hits = [{"_id": hit['_id'], "product": hit['_source'], "score": hit['_score']} for hit in res['hits']['hits']]
-            
-            # Lọc theo giá nếu có
-            if price_range:
-                products = [h['product'] for h in hits]
-                filtered_products = self.filter_by_price(products, price_range)
-                # Tạo lại danh sách hits với các sản phẩm đã lọc
-                filtered_ids = {p.get('id'): True for p in filtered_products}
-                hits = [h for h in hits if h['product'].get('id') in filtered_ids]
-            
-            # Giới hạn kích thước cuối cùng
-            hits = hits[:k]
-            
-            product_ids = [hit['_id'] for hit in hits]
-            ratings_map = self.get_product_ratings(product_ids)
-            
-            for hit in hits:
-                hit['product']['rating_count'] = ratings_map.get(hit['_id'], 0)
-
-            print(f"✅ Tìm thấy {len(hits)} gợi ý Semantic (sau lọc giá).")
+    def _merge_ratings_to_nested_hits(self, hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        if not hits:
             return hits
-        except Exception as e:
-            print(f"❌ Lỗi Semantic Suggestions (combined text): {e}")
+        ratings_map = self.get_product_ratings([str(hit["_id"]) for hit in hits])
+        for hit in hits:
+            product = hit.setdefault("product", {})
+            product["rating_count"] = ratings_map.get(str(hit["_id"]), 0)
+        return hits
+
+    def _encode_query(self, clean_query: str) -> list[float]:
+        if not self.has_embedding_model:
+            raise RuntimeError("Embedding model is not loaded.")
+        prepared = prepare_text_for_model(
+            clean_query,
+            self.settings.model_name,
+            use_segmentation=self.settings.use_vi_word_segmentation,
+            is_query=True,
+        )
+        raw_vector = self.embedding_model.encode(prepared)
+        if hasattr(raw_vector, "tolist"):
+            return [float(x) for x in raw_vector.tolist()]
+        return [float(x) for x in raw_vector]
+
+    def _bm25_candidates(
+        self,
+        index_name: str,
+        clean_query: str,
+        filters: list[dict[str, Any]],
+        size: int,
+    ) -> list[dict[str, Any]]:
+        base_query: dict[str, Any] = {
+            "multi_match": {
+                "query": clean_query,
+                "fields": ["name^3", "description"],
+                "type": "best_fields",
+                "fuzziness": "AUTO",
+                "operator": "or",
+            }
+        }
+        es_query: dict[str, Any] = (
+            {"bool": {"must": [base_query], "filter": filters}} if filters else base_query
+        )
+        res = self.client.search(
+            index=index_name,
+            query=es_query,
+            size=size,
+            _source=_SOURCE_EXCLUDE_EMBEDDING,
+        )
+        hits: list[dict[str, Any]] = []
+        for hit in res.get("hits", {}).get("hits", []):
+            source = dict(hit.get("_source") or {})
+            source.pop(_EMBEDDING_FIELD, None)
+            hits.append(
+                {
+                    "_id": str(hit["_id"]),
+                    "product": source,
+                    "score": float(hit.get("_score") or 0.0),
+                }
+            )
+        return hits
+
+    def _knn_candidates(
+        self,
+        index_name: str,
+        query_vector: list[float],
+        filters: list[dict[str, Any]],
+        k: int,
+        num_candidates: int,
+        include_embedding: bool = False,
+    ) -> list[dict[str, Any]]:
+        knn_query: dict[str, Any] = {
+            "field": _EMBEDDING_FIELD,
+            "query_vector": query_vector,
+            "k": k,
+            "num_candidates": num_candidates,
+        }
+        if filters:
+            knn_query["filter"] = {"bool": {"filter": filters}}
+
+        source_cfg: Any = True if include_embedding else _SOURCE_EXCLUDE_EMBEDDING
+        res = self.client.search(
+            index=index_name,
+            knn=knn_query,
+            size=k,
+            _source=source_cfg,
+        )
+        hits: list[dict[str, Any]] = []
+        for hit in res.get("hits", {}).get("hits", []):
+            source = dict(hit.get("_source") or {})
+            if not include_embedding:
+                source.pop(_EMBEDDING_FIELD, None)
+            hits.append(
+                {
+                    "_id": str(hit["_id"]),
+                    "product": source,
+                    "score": float(hit.get("_score") or 0.0),
+                }
+            )
+        return hits
+
+    def keyword_search(
+        self,
+        index_name: str,
+        query_text: str | None,
+        category_filter: str | None = None,
+        size: int = 20,
+        apply_price_filter: bool = True,
+        manual_price_min: int | None = None,
+        manual_price_max: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Run BM25 keyword search with native ES category and price pre-filtering."""
+        raw_query = (query_text or "").strip()
+        if not raw_query:
             return []
 
-    # --- HÀM SEARCH_PRODUCTS   ---
-    def search_products(self, index_name, category_filter=None, page=1, size=20):
-        try:
-            start_from = (page - 1) * size
-            query_body = {"from": start_from, "size": size, "query": {}}
-            if category_filter: query_body["query"] = {"term": {"category": category_filter}}
-            else: query_body["query"] = {"match_all": {}}
-            
-            print(f"🔍 Lấy sản phẩm (Category: {category_filter}, Page: {page}, Size: {size})...")
-            res = self.client.search(index=index_name, body=query_body)
-            hits = [{"_id": hit['_id'], **hit['_source']} for hit in res['hits']['hits']]
-            total_hits = res['hits']['total']['value']
-            
-            hits_with_ratings = self._merge_ratings_to_hits(hits)
+        parsed = parse_query(raw_query)
+        if apply_price_filter:
+            price_min, price_max = merge_price_bounds(parsed, manual_price_min, manual_price_max)
+        else:
+            price_min, price_max = manual_price_min, manual_price_max
 
-            print(f"✅ Lấy {len(hits_with_ratings)}/{total_hits} sản phẩm.")
-            return {"data": hits_with_ratings, "total": total_hits}
-        except Exception as e: 
-            print(f"❌ Lỗi search_products: {e}"); return {"data": [], "total": 0}
-
-    # --- HÀM GET_DOCUMENT   ---
-    def get_document(self, index_name, doc_id):
-        try:
-            res = self.client.get(index=index_name, id=doc_id)
-            return {"_id": res['_id'], **res['_source']}
-        except Exception as e: return None
-
-    # --- HÀM KNN_SEARCH  ---
-    def knn_search(self, index_name, query_vector, k=5, exclude_id=None):
-        try:
-            # Request one extra candidate when we need to exclude the original id,
-            # then filter it out in Python and return exactly `k` recommendations.
-            requested_k = k + 1 if exclude_id else k
-            knn_query = {
-                "field": "product_embedding",
-                "query_vector": query_vector,
-                "k": requested_k,
-                "num_candidates": 50
+        filters = self._build_es_filters(category_filter, price_min, price_max)
+        if self._is_empty_or_wildcard(parsed.clean_query):
+            base_query: dict[str, Any] = {"match_all": {}}
+        else:
+            base_query = {
+                "multi_match": {
+                    "query": parsed.clean_query,
+                    "fields": ["name^3", "description"],
+                    "type": "best_fields",
+                    "fuzziness": "AUTO",
+                    "operator": "or",
+                }
             }
 
-            # Use an ES-level filter only as a best-effort; always defensively
-            # remove the excluded id in Python to guarantee it does not appear.
-            query_filter = None
-            if exclude_id:
-                query_filter = {
-                    "bool": {
-                        "must_not": [
-                            {"ids": {"values": [str(exclude_id)]}}
-                        ]
-                    }
-                }
+        es_query: dict[str, Any] = (
+            {"bool": {"must": [base_query], "filter": filters}} if filters else base_query
+        )
+        try:
+            res = self.client.search(
+                index=index_name,
+                query=es_query,
+                size=size,
+                _source=_SOURCE_EXCLUDE_EMBEDDING,
+            )
+            hits: list[dict[str, Any]] = []
+            for hit in res.get("hits", {}).get("hits", []):
+                source = dict(hit.get("_source") or {})
+                source.pop(_EMBEDDING_FIELD, None)
+                hits.append({"_id": str(hit["_id"]), **source})
+            return self._merge_ratings_to_flat_hits(hits)
+        except Exception as exc:
+            logger.error("Keyword search failed for query '%s': %s", raw_query, exc)
+            return []
 
+    def semantic_search_suggestions(
+        self,
+        index_name: str,
+        query_text: str | None,
+        category_filter: str | None = None,
+        k: int = 5,
+        apply_price_filter: bool = True,
+        manual_price_min: int | None = None,
+        manual_price_max: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Run ES 8.x native pre-filtered kNN search for semantic suggestions."""
+        parsed = parse_query(query_text or "")
+        if self._is_empty_or_wildcard(parsed.clean_query):
+            return []
+
+        if apply_price_filter:
+            price_min, price_max = merge_price_bounds(parsed, manual_price_min, manual_price_max)
+        else:
+            price_min, price_max = manual_price_min, manual_price_max
+
+        query_vector = self._encode_query(parsed.clean_query)
+        filters = self._build_es_filters(category_filter, price_min, price_max)
+        try:
+            hits = self._knn_candidates(
+                index_name=index_name,
+                query_vector=query_vector,
+                filters=filters,
+                k=k,
+                num_candidates=max(100, k * 10),
+                include_embedding=False,
+            )
+            return self._merge_ratings_to_nested_hits(hits)
+        except Exception as exc:
+            logger.error("Semantic search failed for query '%s': %s", query_text, exc)
+            return []
+
+    def hybrid_search(
+        self,
+        index_name: str,
+        query_text: str | None,
+        category_filter: str | None = None,
+        size: int = 20,
+        manual_price_min: int | None = None,
+        manual_price_max: int | None = None,
+        fusion: str = "rrf",
+        alpha: float | None = None,
+        rerank: bool = False,
+    ) -> dict[str, Any]:
+        """Execute hybrid BM25 + kNN retrieval with RRF/linear fusion and optional rerank."""
+        t0 = time.perf_counter()
+        raw_query = (query_text or "").strip()
+        parsed = parse_query(raw_query)
+        price_min, price_max = merge_price_bounds(parsed, manual_price_min, manual_price_max)
+        filters = self._build_es_filters(category_filter, price_min, price_max)
+
+        parsed_filters = {
+            "clean_query": parsed.clean_query,
+            "price_min": price_min,
+            "price_max": price_max,
+            "detected_price_text": parsed.detected_price_text,
+        }
+
+        if self._is_empty_or_wildcard(parsed.clean_query):
+            es_query: dict[str, Any] = (
+                {"bool": {"must": [{"match_all": {}}], "filter": filters}}
+                if filters
+                else {"match_all": {}}
+            )
+            sort_spec: list[dict[str, Any]] | None = None
+            if price_min is not None or price_max is not None:
+                sort_spec = [{"price": {"order": "asc", "missing": "_last"}}]
+
+            search_kwargs: dict[str, Any] = {
+                "index": index_name,
+                "query": es_query,
+                "size": size,
+                "_source": _SOURCE_EXCLUDE_EMBEDDING,
+            }
+            if sort_spec:
+                search_kwargs["sort"] = sort_spec
+
+            res = self.client.search(**search_kwargs)
+            results: list[dict[str, Any]] = []
+            for hit in res.get("hits", {}).get("hits", []):
+                source = dict(hit.get("_source") or {})
+                source.pop(_EMBEDDING_FIELD, None)
+                results.append(
+                    {
+                        "_id": str(hit["_id"]),
+                        "product": source,
+                        "score": 1.0,
+                        "bm25_rank": None,
+                        "knn_rank": None,
+                        "bm25_score": None,
+                        "knn_score": None,
+                        "rerank_score": None,
+                        "explanation": "Lọc theo tiêu chí",
+                    }
+                )
+            results = self._merge_ratings_to_nested_hits(results)
+            total_obj = res.get("hits", {}).get("total", {})
+            total_hits = int(total_obj.get("value", len(results))) if isinstance(total_obj, dict) else int(total_obj or len(results))
+            latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return {
+                "query": raw_query,
+                "parsed_filters": parsed_filters,
+                "fusion_method": "filter_only",
+                "reranked": False,
+                "latency_ms": latency_ms,
+                "total": total_hits,
+                "results": results,
+            }
+
+        should_rerank = bool(rerank and self.has_reranker)
+        candidate_k = max(size * 3, 40)
+        num_candidates = max(100, size * 5)
+
+        bm25_hits = self._bm25_candidates(
+            index_name=index_name,
+            clean_query=parsed.clean_query,
+            filters=filters,
+            size=candidate_k,
+        )
+
+        knn_hits: list[dict[str, Any]] = []
+        if self.has_embedding_model:
+            try:
+                query_vector = self._encode_query(parsed.clean_query)
+                knn_hits = self._knn_candidates(
+                    index_name=index_name,
+                    query_vector=query_vector,
+                    filters=filters,
+                    k=candidate_k,
+                    num_candidates=num_candidates,
+                    include_embedding=False,
+                )
+            except Exception as exc:
+                logger.warning("kNN retrieval failed; continuing with BM25 results only: %s", exc)
+                knn_hits = []
+
+        fusion_top_k = candidate_k if should_rerank else size
+        if fusion == "linear":
+            if alpha is not None:
+                use_alpha = float(alpha)
+            else:
+                total_w = self.settings.hybrid_bm25_weight + self.settings.hybrid_knn_weight
+                use_alpha = (
+                    self.settings.hybrid_knn_weight / total_w if total_w > 0 else 0.55
+                )
+            fused = weighted_linear_fusion(
+                bm25_hits=bm25_hits,
+                knn_hits=knn_hits,
+                alpha=use_alpha,
+                top_k=fusion_top_k,
+            )
+            fusion_method = "linear"
+        else:
+            if alpha is not None:
+                clamped = max(0.0, min(1.0, float(alpha)))
+                bm25_w = 1.0 - clamped
+                knn_w = clamped
+            else:
+                bm25_w = self.settings.hybrid_bm25_weight
+                knn_w = self.settings.hybrid_knn_weight
+            fused = reciprocal_rank_fusion(
+                bm25_hits=bm25_hits,
+                knn_hits=knn_hits,
+                rrf_k=self.settings.hybrid_rrf_k,
+                bm25_weight=bm25_w,
+                knn_weight=knn_w,
+                top_k=fusion_top_k,
+            )
+            fusion_method = "rrf"
+
+        reranked = False
+        if should_rerank and fused:
+            fused = self.reranker.rerank(parsed.clean_query, fused, top_k=size)
+            reranked = any(hit.get("rerank_score") is not None for hit in fused)
+        else:
+            fused = fused[:size]
+
+        results = self._merge_ratings_to_nested_hits(fused)
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "query": raw_query,
+            "parsed_filters": parsed_filters,
+            "fusion_method": fusion_method,
+            "reranked": reranked,
+            "latency_ms": latency_ms,
+            "total": len(results),
+            "results": results,
+        }
+
+    def knn_search(
+        self,
+        index_name: str,
+        query_vector: list[float],
+        k: int = 5,
+        exclude_id: str | None = None,
+        reference_product: dict[str, Any] | None = None,
+        diversify: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Retrieve similar products using ES 8.x native kNN exclusion and optional MMR."""
+        if k <= 0:
+            return []
+
+        fetch_k = max(k * 3, k + 1) if diversify else k + (1 if exclude_id is not None else 0)
+        num_candidates = max(50, fetch_k * 5)
+
+        knn_query: dict[str, Any] = {
+            "field": _EMBEDDING_FIELD,
+            "query_vector": query_vector,
+            "k": fetch_k,
+            "num_candidates": num_candidates,
+        }
+        if exclude_id is not None:
+            knn_query["filter"] = {
+                "bool": {
+                    "must_not": [{"ids": {"values": [str(exclude_id)]}}]
+                }
+            }
+
+        source_cfg: Any = True if diversify else _SOURCE_EXCLUDE_EMBEDDING
+        try:
             res = self.client.search(
                 index=index_name,
                 knn=knn_query,
-                query=query_filter,
-                size=requested_k,
-                _source=True
+                size=fetch_k,
+                _source=source_cfg,
             )
+            exclude_str = str(exclude_id) if exclude_id is not None else None
+            candidates: list[dict[str, Any]] = []
+            for hit in res.get("hits", {}).get("hits", []):
+                doc_id = str(hit["_id"])
+                if exclude_str is not None and doc_id == exclude_str:
+                    continue
+                source = dict(hit.get("_source") or {})
+                vector = source.pop(_EMBEDDING_FIELD, None)
+                candidates.append(
+                    {
+                        "_id": doc_id,
+                        "product": source,
+                        "score": float(hit.get("_score") or 0.0),
+                        "_vector": vector,
+                    }
+                )
 
-            hits = [{"_id": hit['_id'], "product": hit['_source'], "score": hit.get('_score')} for hit in res['hits']['hits']]
+            ref_category = reference_product.get("category") if reference_product else None
+            ref_price = reference_product.get("price") if reference_product else None
 
-            # Defensively remove the original product if present and trim to k results
-            if exclude_id:
-                exclude_str = str(exclude_id)
-                hits = [h for h in hits if h['_id'] != exclude_str]
+            if diversify:
+                selected = mmr_diversify(
+                    candidates=candidates,
+                    query_vector=query_vector,
+                    k=k,
+                    lambda_mult=0.75,
+                    reference_price=ref_price,
+                    price_weight=0.15,
+                )
+            else:
+                selected = [
+                    {key: val for key, val in cand.items() if key != "_vector"}
+                    for cand in candidates[:k]
+                ]
 
-            hits = hits[:k]
+            for item in selected:
+                product = item.get("product") or {}
+                item["explanation"] = build_recommendation_explanation(
+                    similarity_score=float(item.get("score") or 0.0),
+                    same_category=bool(ref_category and product.get("category") == ref_category),
+                    reference_price=ref_price,
+                    candidate_price=product.get("price"),
+                )
 
-            product_ids = [hit['_id'] for hit in hits]
-            ratings_map = self.get_product_ratings(product_ids)
-            for hit in hits:
-                hit['product']['rating_count'] = ratings_map.get(hit['_id'], 0)
+            return self._merge_ratings_to_nested_hits(selected)
+        except Exception as exc:
+            logger.error("kNN recommendation search failed: %s", exc)
+            return []
 
-            return hits
-        except Exception as e: 
-            print(f"❌ Lỗi kNN: {e}"); return []
+    def search_products(
+        self,
+        index_name: str,
+        category_filter: str | None = None,
+        page: int = 1,
+        size: int = 20,
+    ) -> dict[str, Any]:
+        """Return a paginated list of products with click-count ratings merged."""
+        try:
+            start_from = (page - 1) * size
+            query: dict[str, Any] = (
+                {"term": {"category": category_filter.strip()}}
+                if category_filter and category_filter.strip()
+                else {"match_all": {}}
+            )
+            res = self.client.search(
+                index=index_name,
+                query=query,
+                from_=start_from,
+                size=size,
+                _source=_SOURCE_EXCLUDE_EMBEDDING,
+            )
+            hits: list[dict[str, Any]] = []
+            for hit in res.get("hits", {}).get("hits", []):
+                source = dict(hit.get("_source") or {})
+                source.pop(_EMBEDDING_FIELD, None)
+                hits.append({"_id": str(hit["_id"]), **source})
 
-# --- Tạo instance   ---
-try:
-    es_client = ESClient()
-except ConnectionError as e: 
-    print(f"❌ Không thể khởi tạo ESClient: {e}"); es_client = None
+            total_obj = res.get("hits", {}).get("total", {})
+            total_hits = int(total_obj.get("value", len(hits))) if isinstance(total_obj, dict) else int(total_obj or len(hits))
+            return {"data": self._merge_ratings_to_flat_hits(hits), "total": total_hits}
+        except Exception as exc:
+            logger.error("search_products failed: %s", exc)
+            return {"data": [], "total": 0}
 
+    def get_document(
+        self,
+        index_name: str,
+        doc_id: str,
+        include_embedding: bool = False,
+    ) -> dict[str, Any] | None:
+        """Fetch a single product document by ID, optionally including its embedding."""
+        try:
+            if include_embedding:
+                res = self.client.get(index=index_name, id=doc_id, _source=True)
+            else:
+                res = self.client.get(
+                    index=index_name,
+                    id=doc_id,
+                    _source_excludes=[_EMBEDDING_FIELD],
+                )
+            source = dict(res.get("_source") or {})
+            if not include_embedding:
+                source.pop(_EMBEDDING_FIELD, None)
+            return {"_id": str(res["_id"]), **source}
+        except Exception as exc:
+            logger.debug("get_document(%s, %s) returned None: %s", index_name, doc_id, exc)
+            return None
 
-
+    def get_categories(self, index_name: str | None = None) -> list[str]:
+        """Return a sorted list of unique product categories from Elasticsearch."""
+        target_index = index_name or self.product_index
+        try:
+            body = {
+                "size": 0,
+                "aggs": {"unique_categories": {"terms": {"field": "category", "size": 100}}},
+            }
+            res = self.client.search(
+                index=target_index,
+                body=body,
+                request_timeout=self.settings.es_request_timeout,
+            )
+            buckets = (
+                res.get("aggregations", {}).get("unique_categories", {}).get("buckets", [])
+            )
+            return sorted(str(bucket["key"]) for bucket in buckets)
+        except Exception as exc:
+            logger.error("Failed to fetch categories: %s", exc)
+            return []

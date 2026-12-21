@@ -1,171 +1,299 @@
-# main.py
-from fastapi import FastAPI, HTTPException, Query
+"""FastAPI application entrypoint for the DeepSuggest Search & Recommendation API."""
+
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+from typing import Annotated, Any, Literal
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from .es_client import es_client, embedding_model # Import đúng
-from typing import List, Optional, Dict, Any # <-- Thêm Dict, Any
-from pydantic import BaseModel # <-- Thêm Pydantic
-import os
+from fastapi.responses import JSONResponse
+
+from .config import get_settings
+from .es_client import ESClient
+from .schemas import (
+    ClickLogRequest,
+    HealthResponse,
+    HybridSearchResponse,
+    RecommendationResponse,
+)
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+)
+logger = logging.getLogger(__name__)
+
+APP_VERSION = "2.0.0"
+_settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Initialize Elasticsearch and ML models on startup and release resources on shutdown."""
+    settings = get_settings()
+    es = ESClient(settings=settings)
+    try:
+        es.connect()
+    except Exception as exc:
+        logger.warning("Elasticsearch unavailable at startup: %s", exc)
+
+    es.load_embedding_model()
+    if settings.reranker_enabled:
+        es.load_reranker()
+
+    app.state.es_client = es
+    logger.info("DeepSuggest API v%s started (index='%s').", APP_VERSION, settings.index_name)
+    try:
+        yield
+    finally:
+        es.close()
+        logger.info("DeepSuggest API shutdown complete.")
+
 
 app = FastAPI(
-    title="Product Recommendation API (Keyword + Semantic)",
-    description="API tìm kiếm và gợi ý sản phẩm."
+    title="DeepSuggest Product Search & Recommendation API",
+    description="API tìm kiếm lai (Hybrid BM25 + kNN) và gợi ý sản phẩm tiếng Việt.",
+    version=APP_VERSION,
+    lifespan=lifespan,
 )
+
+_cors_origins = _settings.cors_origins_list
 app.add_middleware(
-    CORSMiddleware, allow_origins=["*"], allow_credentials=True,
-    allow_methods=["*"], allow_headers=["*"],
+    CORSMiddleware,
+    allow_origins=_cors_origins,
+    allow_credentials="*" not in _cors_origins,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
-INDEX_NAME = os.getenv("INDEX_NAME", "products")
 
-# === Pydantic Model cho Click (MỚI) ===
-class ClickLog(BaseModel):
-    product_id: str
+def get_es_client(request: Request) -> ESClient:
+    """Return the active ``ESClient`` from application state or raise 503."""
+    es: ESClient | None = getattr(request.app.state, "es_client", None)
+    if es is None:
+        raise HTTPException(status_code=503, detail="Elasticsearch client chưa sẵn sàng.")
+    return es
 
-# === Startup Event (Giữ nguyên) ===
-@app.on_event("startup")
-async def startup_event():
-    if es_client is None: raise RuntimeError("Không thể kết nối tới Elasticsearch.")
-    if embedding_model is None: print("⚠️ CẢNH BÁO: Mô hình embedding chưa tải xong...")
-    print("✅ FastAPI đã khởi động và kết nối ES thành công.")
 
-@app.get("/")
-def read_root(): return {"message": "Welcome to the Recommendation API!"}
+ESClientDep = Annotated[ESClient, Depends(get_es_client)]
 
-# === ENDPOINT MỚI: Log Click ===
-@app.post("/log-click", tags=["Logging"])
-def log_click_endpoint(click_data: ClickLog):
-    """
-    Nhận sự kiện click từ frontend.
-    Đây là hàm 'def' (sync) nên FastAPI sẽ tự chạy trong thread.
-    """
-    if es_client is None: raise HTTPException(status_code=503, detail="ES client lỗi.")
-    
-    success = es_client.log_click(click_data.product_id)
-    
-    if success:
-        return {"status": "logged"}
+
+@app.get("/", tags=["General"])
+def read_root() -> dict[str, str]:
+    """Return basic API metadata and documentation path."""
+    return {
+        "message": "Welcome to the DeepSuggest Product Search & Recommendation API!",
+        "version": APP_VERSION,
+        "docs": "/docs",
+    }
+
+
+@app.get("/health", response_model=HealthResponse, tags=["General"])
+def health_check(request: Request) -> HealthResponse | JSONResponse:
+    """Report Elasticsearch, embedding model, and reranker readiness."""
+    settings = get_settings()
+    es: ESClient | None = getattr(request.app.state, "es_client", None)
+
+    es_ok = bool(es is not None and es.is_connected())
+    emb_ok = bool(es is not None and es.has_embedding_model)
+    rerank_ok = bool(es is not None and es.has_reranker)
+
+    if es_ok and emb_ok:
+        status_value = "ok"
+    elif es_ok:
+        status_value = "degraded"
     else:
-        raise HTTPException(status_code=500, detail="Failed to log click")
-# ===============================
+        status_value = "error"
 
-# --- ENDPOINT KEYWORD SEARCH (Không đổi) ---
-@app.get("/search-keyword", tags=["Search"])
-async def keyword_search_endpoint(
-    query: Optional[str] = Query(None),
-    category: Optional[str] = Query(None),
+    payload = HealthResponse(
+        status=status_value,
+        elasticsearch=es_ok,
+        embedding_model=emb_ok,
+        reranker=rerank_ok,
+        index_name=settings.index_name,
+        model_name=settings.model_name,
+    )
+    if not es_ok:
+        return JSONResponse(status_code=503, content=payload.model_dump())
+    return payload
+
+
+@app.post("/log-click", tags=["Logging"])
+def log_click_endpoint(
+    click_data: ClickLogRequest,
+    es: ESClientDep,
+) -> dict[str, str]:
+    """Record a product click event with cooldown-based spam deduplication."""
+    result = es.log_click(click_data.product_id, client_id=click_data.client_id)
+    if result in ("logged", "deduplicated"):
+        return {"status": result}
+    raise HTTPException(status_code=500, detail="Không thể ghi nhận lượt click.")
+
+
+@app.get(
+    "/search-hybrid",
+    response_model=HybridSearchResponse,
+    response_model_by_alias=True,
+    tags=["Search"],
+)
+def hybrid_search_endpoint(
+    es: ESClientDep,
+    query: str = Query(""),
+    category: str | None = Query(None),
     size: int = Query(20, ge=1, le=100),
-    price_min: Optional[int] = Query(None),
-    price_max: Optional[int] = Query(None)
-):
-    if es_client is None: raise HTTPException(status_code=503, detail="ES client lỗi.")
+    price_min: int | None = Query(None, ge=0),
+    price_max: int | None = Query(None, ge=0),
+    fusion: Literal["rrf", "linear"] = Query("rrf"),
+    alpha: float | None = Query(None, ge=0.0, le=1.0),
+    rerank: bool = Query(False),
+) -> dict[str, Any]:
+    """Execute hybrid BM25 + kNN search with Vietnamese NLP price extraction."""
     try:
-        # Nếu query trống, dùng wildcard "*" cho tìm kiếm toàn bộ
-        search_query = query if query and query.strip() else "*"
-        
-        # Logic tính sao đã được chuyển vào bên trong hàm keyword_search
-        price_range = None
-        if price_min is not None and price_max is not None:
-            price_range = (price_min, price_max)
-        
-        results = es_client.keyword_search(
-            index_name=INDEX_NAME, query_text=search_query,
-            category_filter=category, size=size, 
-            apply_price_filter=True, manual_price_range=price_range
+        return es.hybrid_search(
+            index_name=es.settings.index_name,
+            query_text=query,
+            category_filter=category,
+            size=size,
+            manual_price_min=price_min,
+            manual_price_max=price_max,
+            fusion=fusion,
+            alpha=alpha,
+            rerank=rerank,
         )
-        return results
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Lỗi keyword search: {e}")
+    except Exception as exc:
+        logger.error("Hybrid search error: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Lỗi hybrid search: {exc}") from exc
 
-# --- ENDPOINT SEMANTIC SUGGESTIONS (Không đổi) ---
+
+@app.get("/search-keyword", tags=["Search"])
+def keyword_search_endpoint(
+    es: ESClientDep,
+    query: str | None = Query(None),
+    category: str | None = Query(None),
+    size: int = Query(20, ge=1, le=100),
+    price_min: int | None = Query(None, ge=0),
+    price_max: int | None = Query(None, ge=0),
+) -> list[dict[str, Any]]:
+    """Backward-compatible BM25 keyword search endpoint with single-sided price bounds."""
+    try:
+        search_query = query.strip() if query and query.strip() else "*"
+        return es.keyword_search(
+            index_name=es.settings.index_name,
+            query_text=search_query,
+            category_filter=category,
+            size=size,
+            apply_price_filter=True,
+            manual_price_min=price_min,
+            manual_price_max=price_max,
+        )
+    except Exception as exc:
+        logger.error("Keyword search error: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Lỗi keyword search: {exc}") from exc
+
+
 @app.get("/search-semantic-suggestions", tags=["Search"])
-async def semantic_suggestions_endpoint(
-    query: Optional[str] = Query(None),
-    category: Optional[str] = Query(None),
-    price_min: Optional[int] = Query(None),
-    price_max: Optional[int] = Query(None)
-):
-    if es_client is None: raise HTTPException(status_code=503, detail="ES client lỗi.")
-    if embedding_model is None: raise HTTPException(status_code=503, detail="Mô hình embedding lỗi.")
+def semantic_suggestions_endpoint(
+    es: ESClientDep,
+    query: str | None = Query(None),
+    category: str | None = Query(None),
+    size: int = Query(5, ge=1, le=50),
+    price_min: int | None = Query(None, ge=0),
+    price_max: int | None = Query(None, ge=0),
+) -> list[dict[str, Any]]:
+    """Backward-compatible kNN semantic suggestion endpoint."""
+    search_query = query.strip() if query and query.strip() else ""
+    if not search_query or search_query == "*":
+        return []
+    if not es.has_embedding_model:
+        raise HTTPException(status_code=503, detail="Mô hình embedding chưa sẵn sàng.")
     try:
-        # Nếu query trống, không thể tính embedding, dùng wildcard "*" cho matching toàn bộ
-        search_query = query if query and query.strip() else "*"
-        
-        # Logic tính sao đã được chuyển vào bên trong hàm này
-        price_range = None
-        if price_min is not None and price_max is not None:
-            price_range = (price_min, price_max)
-        
-        results = await es_client.semantic_search_suggestions(
-            index_name=INDEX_NAME, query_text=search_query,
-            category_filter=category, k=5,
-            apply_price_filter=True, manual_price_range=price_range
+        return es.semantic_search_suggestions(
+            index_name=es.settings.index_name,
+            query_text=search_query,
+            category_filter=category,
+            k=size,
+            apply_price_filter=True,
+            manual_price_min=price_min,
+            manual_price_max=price_max,
         )
-        return results 
-    except RuntimeError as e: raise HTTPException(status_code=500, detail=str(e))
-    except Exception as e: raise HTTPException(status_code=500, detail=f"Lỗi semantic suggestions: {e}")
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.error("Semantic suggestions error: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Lỗi semantic suggestions: {exc}") from exc
 
-# --- ENDPOINT /products (Không đổi) ---
+
 @app.get("/products", tags=["Products"])
-async def get_products(
-    category: Optional[str] = Query(None),
+def get_products(
+    es: ESClientDep,
+    category: str | None = Query(None),
     page: int = Query(1, ge=1),
-    size: int = Query(20, ge=1, le=100)
-):
-    if es_client is None: raise HTTPException(status_code=503, detail="ES client lỗi.")
+    size: int = Query(20, ge=1, le=100),
+) -> dict[str, Any]:
+    """Return paginated catalog products optionally filtered by category."""
     try:
-        # Logic tính sao đã được chuyển vào bên trong hàm search_products
-        result_dict = es_client.search_products(
-            index_name=INDEX_NAME,
+        result_dict = es.search_products(
+            index_name=es.settings.index_name,
             category_filter=category,
             page=page,
-            size=size
+            size=size,
         )
-        # Giữ nguyên logic unpack của em
         return {"page": page, "size": size, **result_dict}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Lỗi tải sản phẩm: {e}")
+    except Exception as exc:
+        logger.error("Failed to fetch products: %s", exc)
+        raise HTTPException(status_code=500, detail=f"Lỗi tải sản phẩm: {exc}") from exc
 
-# --- ENDPOINT /recommend (ĐÃ CẬP NHẬT) ---
-@app.get("/recommend/{product_doc_id}", tags=["Products"])
-async def get_recommendations(product_doc_id: str):
-    """
-    Lấy chi tiết 1 SP và 5 SP gợi ý (Tất cả đều đã được ghép 'rating_count')
-    """ 
-    if es_client is None: raise HTTPException(status_code=503, detail="ES client lỗi.")
+
+@app.get(
+    "/recommend/{product_doc_id}",
+    response_model=RecommendationResponse,
+    response_model_by_alias=True,
+    tags=["Products"],
+)
+def get_recommendations(
+    product_doc_id: str,
+    es: ESClientDep,
+    k: int = Query(5, ge=1, le=20),
+    diversify: bool = Query(True),
+) -> dict[str, Any]:
+    """Return product details and MMR-diversified similar product recommendations."""
     try:
-        # 1. Lấy sản phẩm gốc
-        original_doc = es_client.get_document(INDEX_NAME, product_doc_id)
-        if not original_doc: 
+        original_doc = es.get_document(
+            es.settings.index_name,
+            product_doc_id,
+            include_embedding=True,
+        )
+        if not original_doc:
             raise HTTPException(status_code=404, detail=f"Không tìm thấy ID: {product_doc_id}")
-        
-        # 2. Lấy vector
-        product_source = {k: v for k, v in original_doc.items() if k != '_id'}
-        query_vector = product_source.get("product_embedding")
-        if not query_vector: 
+
+        product_source = {key: val for key, val in original_doc.items() if key != "_id"}
+        query_vector = product_source.pop("product_embedding", None)
+        if not query_vector:
             raise HTTPException(status_code=500, detail="Thiếu embedding vector")
 
-        # 3. Lấy gợi ý (hàm knn_search đã tự động ghép sao)
-        recommendations = es_client.knn_search(
-            index_name=INDEX_NAME, query_vector=query_vector, k=5, exclude_id=product_doc_id
+        recommendations = es.knn_search(
+            index_name=es.settings.index_name,
+            query_vector=query_vector,
+            k=k,
+            exclude_id=product_doc_id,
+            reference_product=product_source,
+            diversify=diversify,
         )
-        
-        # 4. Ghép sao cho SẢN PHẨM GỐC
-        rating_map = es_client.get_product_ratings([product_doc_id])
-        product_source['rating_count'] = rating_map.get(product_doc_id, 0)
+
+        rating_map = es.get_product_ratings([product_doc_id])
+        product_source["rating_count"] = rating_map.get(product_doc_id, 0)
 
         return {"original_product": product_source, "recommendations": recommendations}
-    except HTTPException as he: raise he
-    except Exception as e: raise HTTPException(status_code=500, detail=f"Lỗi gợi ý: {e}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error("Recommendation error for '%s': %s", product_doc_id, exc)
+        raise HTTPException(status_code=500, detail=f"Lỗi gợi ý: {exc}") from exc
 
-# --- ENDPOINT /categories (Không đổi) ---
+
 @app.get("/categories", tags=["Products"])
-async def get_categories():
-    if es_client is None: raise HTTPException(status_code=503, detail="ES client lỗi.")
-    try:
-        query = {"size": 0, "aggs": {"unique_categories": {"terms": {"field": "category", "size": 100}}}}
-        res = es_client.client.search(index=INDEX_NAME, body=query, request_timeout=30)
-        categories = [bucket["key"] for bucket in res["aggregations"]["unique_categories"]["buckets"]]
-        categories.sort()
-        return categories
-    except Exception as e: 
-        print(f"Lỗi lấy categories: {e}"); return []
+def get_categories(es: ESClientDep) -> list[str]:
+    """Return a sorted list of unique product categories."""
+    return es.get_categories(index_name=es.settings.index_name)
