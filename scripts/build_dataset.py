@@ -40,7 +40,7 @@ DEFAULT_CATEGORY_MAP: dict[str, str] = {
     "phone_data": "Điện thoại",
     "laptop_data": "Laptop",
     "tggd_tablet": "Máy tính bảng",
-    "ttg_pc": "PC - Máy tính chơi game , Làm việc",
+    "ttg_pc": "PC - Máy tính chơi game, Làm việc",
     "tainghe": "Tai nghe",
     "vga": "Card đồ họa",
     "chuotmaytinh": "Chuột máy tính",

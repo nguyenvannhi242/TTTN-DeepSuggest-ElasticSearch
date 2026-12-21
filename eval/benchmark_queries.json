@@ -136,7 +136,7 @@
     "relevance_rules": {
       "expected_categories": [
         "Card đồ họa",
-        "PC - Máy tính chơi game , Làm việc",
+        "PC - Máy tính chơi game, Làm việc",
         "Laptop"
       ],
       "must_any_keywords": [
@@ -579,12 +579,12 @@
     "id": "Q15",
     "type": "exact_keyword",
     "query": "PC TTG RTX 5070",
-    "expected_category": "PC - Máy tính chơi game , Làm việc",
+    "expected_category": "PC - Máy tính chơi game, Làm việc",
     "expected_price_min": null,
     "expected_price_max": null,
     "relevance_rules": {
       "expected_categories": [
-        "PC - Máy tính chơi game , Làm việc"
+        "PC - Máy tính chơi game, Làm việc"
       ],
       "must_any_keywords": [
         "rtx 5070"
@@ -1427,8 +1427,7 @@
       "1763540897-224": 2,
       "1763540902-226": 2,
       "1763540904-227": 2,
-      "1763540906-228": 2,
-      "1763540908-229": 2
+      "1763540906-228": 2
     }
   },
   {
@@ -2070,12 +2069,12 @@
     "id": "Q29",
     "type": "semantic_intent",
     "query": "bộ PC dựng video thiết kế đồ họa 3D mạnh mẽ",
-    "expected_category": "PC - Máy tính chơi game , Làm việc",
+    "expected_category": "PC - Máy tính chơi game, Làm việc",
     "expected_price_min": null,
     "expected_price_max": null,
     "relevance_rules": {
       "expected_categories": [
-        "PC - Máy tính chơi game , Làm việc"
+        "PC - Máy tính chơi game, Làm việc"
       ],
       "must_any_keywords": [
         "designer",
@@ -2151,7 +2150,6 @@
       "1763540404-31": 2,
       "1763540432-40": 2,
       "1763540442-44": 1,
-      "1763540444-45": 2,
       "1763540446-46": 2,
       "1763540448-47": 2,
       "1763540456-50": 2,
@@ -2167,7 +2165,6 @@
       "1763540519-74": 2,
       "1763540525-76": 2,
       "1763540528-77": 2,
-      "1763540534-79": 1,
       "1763540539-81": 2,
       "1763540544-83": 2,
       "1763540550-86": 2,
@@ -2853,7 +2850,6 @@
       "1763540500-66": 2,
       "1763540502-67": 2,
       "1763540507-69": 1,
-      "1763540514-72": 2,
       "1763540521-75": 2,
       "1763540537-80": 2,
       "1763540539-81": 2,
@@ -2967,8 +2963,7 @@
       "1763540895-223": 2,
       "1763540897-224": 2,
       "1763540899-225": 2,
-      "1763540906-228": 2,
-      "1763540908-229": 2
+      "1763540906-228": 2
     }
   },
   {
@@ -3005,7 +3000,6 @@
       "1763540428-39": 2,
       "1763540437-42": 2,
       "1763540442-44": 2,
-      "1763540444-45": 2,
       "1763540446-46": 2,
       "1763540454-49": 2,
       "1763540456-50": 2,
@@ -3018,7 +3012,6 @@
       "1763540516-73": 2,
       "1763540519-74": 2,
       "1763540530-78": 2,
-      "1763540534-79": 2,
       "1763540542-82": 1,
       "1763540550-86": 2,
       "1763540555-88": 2,
@@ -4072,7 +4065,6 @@
       "1763540428-39": 1,
       "1763540435-41": 2,
       "1763540437-42": 1,
-      "1763540444-45": 1,
       "1763540446-46": 2,
       "1763540448-47": 2,
       "1763540452-48": 2,
@@ -4198,8 +4190,7 @@
       "1763540899-225": 1,
       "1763540902-226": 2,
       "1763540904-227": 2,
-      "1763540906-228": 2,
-      "1763540908-229": 2
+      "1763540906-228": 2
     }
   },
   {
@@ -4686,12 +4677,12 @@
     "id": "Q60",
     "type": "no_diacritics_typo",
     "query": "bo pc choi game rtx 4060",
-    "expected_category": "PC - Máy tính chơi game , Làm việc",
+    "expected_category": "PC - Máy tính chơi game, Làm việc",
     "expected_price_min": null,
     "expected_price_max": null,
     "relevance_rules": {
       "expected_categories": [
-        "PC - Máy tính chơi game , Làm việc"
+        "PC - Máy tính chơi game, Làm việc"
       ],
       "must_any_keywords": [
         "rtx 4060"
