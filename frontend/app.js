@@ -100,7 +100,12 @@ function sanitizeUrl(url) {
 function formatDescription(description) {
     const raw = description ? String(description).trim() : '';
     if (!raw) return 'Không có mô tả.';
-    return raw.split('; ').map(escapeHtml).join('<br>');
+    return raw
+        .replace(/::\s*/g, ': ')
+        .split(/\s*(?:;|\|)\s*/)
+        .filter((part) => part.length > 0)
+        .map(escapeHtml)
+        .join('<br>');
 }
 
 /**

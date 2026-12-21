@@ -41,13 +41,23 @@ _IGNORED_SPEC_KEYS = {
     "phím điều khiển",
     "bộ sản phẩm",
 }
+_SCRAPER_ARTIFACT_KEY_RE = re.compile(r"^(?:name|value|col|field|unnamed)[_\s]*\d+$", re.IGNORECASE)
+_DOUBLE_COLON_RE = re.compile(r"\s*:{2,}\s*")
+_SPEC_DELIM_RE = re.compile(r"\s*(?:;|\|)\s*")
 
 # Higher priority keys are kept first when building compact embedding text.
 _PRIORITY_SPEC_KEYS = (
     "hãng",
     "hãng sản xuất",
     "loại máy giặt",
+    "loại máy",
+    "inverter",
+    "khối lượng giặt",
+    "công suất làm lạnh",
+    "phạm vi làm lạnh hiệu quả",
     "loại chuột",
+    "cảm biến",
+    "độ phân giải tối đa",
     "cpu",
     "chip",
     "vi xử lí",
@@ -67,10 +77,14 @@ _PRIORITY_SPEC_KEYS = (
     "dung lượng pin",
     "thông tin pin",
     "sạc nhanh",
+    "hiệu suất sạc",
+    "nguồn ra",
     "camera",
     "hệ điều hành",
     "kết nối",
+    "cách kết nối",
     "công nghệ âm thanh",
+    "công nghệ - tiện ích",
     "tính năng",
     "tính năng đặc biệt",
     "tiện ích",
@@ -114,11 +128,11 @@ def clean_product_text(text: str) -> str:
 
 
 def _parse_spec_entries(description: str) -> tuple[list[tuple[str, str]], str]:
-    """Split a ``Key: Value ; Key2: Value2`` string into spec pairs and prose."""
+    """Split ``Key: Value ; Key2: Value2`` or ``Key:: Value | Key2:: Value2`` into specs and prose."""
     if not description:
         return [], ""
 
-    raw_parts = re.split(r"\s*;\s*", description)
+    raw_parts = _SPEC_DELIM_RE.split(description)
     specs: list[tuple[str, str]] = []
     narrative_parts: list[str] = []
 
@@ -132,7 +146,8 @@ def _parse_spec_entries(description: str) -> tuple[list[tuple[str, str]], str]:
                 narrative_parts.append(cleaned_chunk)
             continue
 
-        key, value = chunk.split(":", 1)
+        normalized_chunk = _DOUBLE_COLON_RE.sub(": ", chunk, count=1)
+        key, value = normalized_chunk.split(":", 1)
         key_clean = clean_product_text(key).strip(" :")
         key_lower = key_clean.lower()
 
@@ -142,7 +157,7 @@ def _parse_spec_entries(description: str) -> tuple[list[tuple[str, str]], str]:
                 narrative_parts.append(cleaned_val)
             continue
 
-        if key_lower in _IGNORED_SPEC_KEYS:
+        if key_lower in _IGNORED_SPEC_KEYS or _SCRAPER_ARTIFACT_KEY_RE.match(key_lower):
             continue
 
         # Convert multiline bullet lists inside spec values into comma-separated items.
@@ -152,7 +167,7 @@ def _parse_spec_entries(description: str) -> tuple[list[tuple[str, str]], str]:
         else:
             value_clean = clean_product_text(value)
 
-        if key_clean and value_clean:
+        if key_clean and value_clean and value_clean.lower() != "hãng không công bố":
             specs.append((key_clean, value_clean))
 
     return specs, " ".join(narrative_parts).strip()

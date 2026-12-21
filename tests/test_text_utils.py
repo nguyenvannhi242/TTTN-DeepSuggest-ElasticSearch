@@ -121,3 +121,22 @@ def test_prepare_text_for_model_vietnamese_bi_encoder_calls_segmentation(
 def test_prepare_text_for_model_empty_and_segment_disabled() -> None:
     assert prepare_text_for_model("", model_name="intfloat/multilingual-e5-base") == ""
     assert segment_vietnamese("Laptop văn phòng", enabled=False) == "Laptop văn phòng"
+
+
+def test_extract_key_specs_handles_pipe_double_colon_and_scraper_artifacts() -> None:
+    desc = (
+        "Loại máy:: 1 chiều (chỉ làm lạnh) | Inverter:: Có Inverter | "
+        "Công suất làm lạnh:: Công suất 2.5 HP | "
+        "name_3: Dàn tản nhiệt mạ vàng | value_5: 2025 | "
+        "RGB:: Hãng không công bố | "
+        "Phạm vi làm lạnh hiệu quả:: Từ 30 - 40m²"
+    )
+    specs = extract_key_specs(desc, max_specs=10)
+    assert "Loại máy: 1 chiều (chỉ làm lạnh)" in specs
+    assert "Inverter: Có Inverter" in specs
+    assert "Công suất làm lạnh: Công suất 2.5 HP" in specs
+    assert "Phạm vi làm lạnh hiệu quả: Từ 30 - 40m²" in specs
+    assert "name_3" not in specs
+    assert "value_5" not in specs
+    assert "Hãng không công bố" not in specs
+    assert "::" not in specs
