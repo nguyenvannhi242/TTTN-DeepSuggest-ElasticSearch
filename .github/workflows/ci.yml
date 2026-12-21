@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  python-lint-and-test:
+    name: Python 3.11 (ruff + pytest)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install lightweight test & lint dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install fastapi pydantic pydantic-settings httpx numpy pandas python-dotenv tqdm pytest ruff
+
+      - name: Lint with ruff
+        run: ruff check backend scripts eval tests run_all.py
+
+      - name: Run pytest suite
+        run: pytest -v
+
+  frontend-syntax-check:
+    name: Frontend JS syntax check
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Check frontend/app.js syntax
+        run: node --check frontend/app.js

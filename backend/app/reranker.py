@@ -84,7 +84,7 @@ class CrossEncoderReranker:
             return list(hits[:top_k])
 
         reranked_hits: list[dict[str, Any]] = []
-        for hit, raw_score in zip(hits, raw_scores):
+        for hit, raw_score in zip(hits, raw_scores, strict=False):
             score_val = float(raw_score)
             updated = dict(hit)
             updated["rerank_score"] = score_val
