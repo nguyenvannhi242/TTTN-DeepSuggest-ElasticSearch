@@ -1,6 +1,7 @@
 """Pipeline orchestrator for Docker services and data ingestion scripts."""
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
@@ -17,8 +18,10 @@ ES_HOST_URL = os.getenv("ELASTICSEARCH_HOST", "http://localhost:9200").rstrip("/
 BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8001").rstrip("/")
 PYTHON_EXE = sys.executable if sys.executable else "python"
 SCRIPT_PREPROCESS = "scripts/preprocess_csv.py"
+SCRIPT_MERGE = "scripts/merge_extra_categories.py"
 SCRIPT_EMBED = "scripts/embed_to_json.py"
 SCRIPT_IMPORT = "scripts/import_to_elasticsearch.py"
+CATALOG_FILE = os.getenv("PREPROCESSED_JSON_FILE", "data/mock_products.json")
 EMBED_CACHE_FILE = os.getenv("EMBEDDED_JSON_FILE", "data/mock_products_with_embedding.json")
 
 
@@ -145,6 +148,43 @@ def wait_for_backend(url: str, timeout: int) -> bool:
         time.sleep(3)
 
 
+def load_product_ids(path: str) -> set[str]:
+    """Return the set of product IDs stored in a catalog JSON file."""
+    with open(path, encoding="utf-8-sig") as fh:
+        return {str(item.get("id")) for item in json.load(fh)}
+
+
+def rebuild_catalog() -> None:
+    """Rebuild the full catalog in a staging file, then swap it in atomically.
+
+    ``preprocess_csv.py`` alone only yields the base categories without brand/spec
+    fields, so ``merge_extra_categories.py`` must always follow. The current catalog
+    is left untouched if any step fails or the rebuild would drop products.
+    """
+    staging_file = f"{CATALOG_FILE}.staging"
+    try:
+        run_command(
+            [PYTHON_EXE, SCRIPT_PREPROCESS, "--output-json", staging_file],
+            "📑 (1/3) Preprocess",
+        )
+        run_command(
+            [PYTHON_EXE, SCRIPT_MERGE, "--catalog", staging_file],
+            "🧩 (1/3) Gộp danh mục mở rộng, làm sạch, gán hãng & thông số",
+        )
+        if os.path.exists(CATALOG_FILE):
+            missing = load_product_ids(CATALOG_FILE) - load_product_ids(staging_file)
+            if missing:
+                raise RuntimeError(
+                    f"Catalog dựng lại thiếu {len(missing)} sản phẩm so với '{CATALOG_FILE}' "
+                    f"(ví dụ: {', '.join(sorted(missing)[:5])}). Đã giữ nguyên file cũ. "
+                    "Nếu chủ đích bỏ các sản phẩm này, hãy xóa file cũ rồi chạy lại."
+                )
+        os.replace(staging_file, CATALOG_FILE)
+    finally:
+        if os.path.exists(staging_file):
+            os.remove(staging_file)
+
+
 def setup_argparse() -> argparse.Namespace:
     """Define and parse CLI arguments for the orchestrator."""
     parser = argparse.ArgumentParser(
@@ -250,7 +290,7 @@ def main() -> int:
 
         print("\n--- Bước 2: Chạy Data Pipeline ---")
         if not args.skip_preprocess:
-            run_command([PYTHON_EXE, SCRIPT_PREPROCESS], "📑 (1/3) Preprocess")
+            rebuild_catalog()
         else:
             print("🚫 [BỎ QUA] Preprocess.")
         if args.only_preprocess:

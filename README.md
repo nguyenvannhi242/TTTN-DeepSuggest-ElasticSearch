@@ -272,7 +272,7 @@ python run_all.py --wait-backend
 |---|---|
 | `--skip-build` | Bỏ qua `docker compose build` nếu image đã tồn tại |
 | `--wait-backend` | Chờ `GET /health` của Backend trả về HTTP 200 |
-| `--skip-preprocess` | Bỏ qua bước tiền xử lý CSV/Excel |
+| `--skip-preprocess` | Bỏ qua bước dựng lại catalog (tiền xử lý Excel + gộp 4 danh mục mở rộng + làm sạch) |
 | `--only-preprocess` | Chỉ chạy bước tiền xử lý |
 | `--skip-embed` | Bỏ qua bước tạo vector embedding |
 | `--only-embed` | Chỉ chạy bước tạo vector embedding |
