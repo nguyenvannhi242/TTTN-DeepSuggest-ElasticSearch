@@ -6,6 +6,7 @@ import logging
 import math
 import threading
 import time
+from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
 
@@ -30,6 +31,10 @@ logger = logging.getLogger(__name__)
 _EMBEDDING_FIELD = "product_embedding"
 _SOURCE_EXCLUDE_EMBEDDING: dict[str, list[str]] = {"excludes": [_EMBEDDING_FIELD]}
 _CLICK_CACHE_PRUNE_THRESHOLD = 1000
+_MAX_CLICKED_PRODUCTS = 1000
+# Large enough for one click to outrank any BM25 score, which then only breaks ties.
+_CLICK_BOOST = 1000.0
+_MAIN_CATEGORY_MIN_SHARE = 0.2
 
 
 class ESClient:
@@ -234,6 +239,129 @@ class ESClient:
                 ),
             )
         return results
+
+    @staticmethod
+    def _price_sort_spec(sort_by: str) -> list[dict[str, Any]] | None:
+        """Return the Elasticsearch price sort for ``sort_by``, or None for other modes."""
+        order = {"price_asc": "asc", "price_desc": "desc"}.get(sort_by)
+        return [{"price": {"order": order, "missing": "_last"}}] if order else None
+
+    def _click_boost_clauses(self) -> list[dict[str, Any]]:
+        """Build ``should`` clauses that rank products by total click count."""
+        try:
+            res = self.client.search(
+                index=self.log_index,
+                size=0,
+                aggs={
+                    "clicks_per_product": {
+                        "terms": {"field": "product_id", "size": _MAX_CLICKED_PRODUCTS}
+                    }
+                },
+            )
+        except Exception as exc:
+            logger.warning("Failed to fetch click counts for sorting: %s", exc)
+            return []
+
+        ids_by_count: dict[int, list[str]] = {}
+        buckets = res.get("aggregations", {}).get("clicks_per_product", {}).get("buckets", [])
+        for bucket in buckets:
+            ids_by_count.setdefault(int(bucket["doc_count"]), []).append(str(bucket["key"]))
+        return [
+            {
+                "constant_score": {
+                    "filter": {"ids": {"values": ids}},
+                    "boost": count * _CLICK_BOOST,
+                }
+            }
+            for count, ids in ids_by_count.items()
+        ]
+
+    def _sorted_text_candidates(
+        self,
+        index_name: str,
+        clean_query: str,
+        filters: list[dict[str, Any]],
+        relevant_hits: list[dict[str, Any]],
+        sort_by: str,
+        size: int,
+    ) -> list[dict[str, Any]]:
+        """Return the candidates to order when a text query is not sorted by relevance.
+
+        Sorting only the top relevance hits would hide the cheapest or most popular match,
+        so Elasticsearch orders every product whose name, category, and brand contain all
+        query terms. Matches stay within the main categories of ``relevant_hits`` so that
+        "laptop" does not list laptop RAM first. When too few products match strictly, they
+        are combined with the relevance hits instead.
+        """
+        counts = Counter((hit.get("product") or {}).get("category") for hit in relevant_hits)
+        main_categories = {
+            category
+            for category, count in counts.items()
+            if count >= _MAIN_CATEGORY_MIN_SHARE * len(relevant_hits)
+        }
+        category_names = sorted(category for category in main_categories if category)
+        strict_filters = list(filters)
+        if category_names:
+            strict_filters.append({"terms": {"category": category_names}})
+
+        query: dict[str, Any] = {
+            "bool": {
+                "must": [
+                    {
+                        "multi_match": {
+                            "query": clean_query,
+                            "fields": ["name", "category.text", "brand.text"],
+                            "type": "cross_fields",
+                            "operator": "and",
+                        }
+                    }
+                ],
+                "filter": strict_filters,
+            }
+        }
+        search_kwargs: dict[str, Any] = {
+            "index": index_name,
+            "query": query,
+            "size": size,
+            "_source": _SOURCE_EXCLUDE_EMBEDDING,
+        }
+        if sort_by == "popular":
+            query["bool"]["should"] = self._click_boost_clauses()
+        else:
+            search_kwargs["sort"] = self._price_sort_spec(sort_by)
+
+        try:
+            res = self.client.search(**search_kwargs)
+        except Exception as exc:
+            logger.warning("Sorted retrieval failed; ordering relevance hits only: %s", exc)
+            return relevant_hits
+
+        relevant_by_id = {str(hit["_id"]): hit for hit in relevant_hits}
+        strict_hits: dict[str, dict[str, Any]] = {}
+        for hit in res.get("hits", {}).get("hits", []):
+            doc_id = str(hit["_id"])
+            source = dict(hit.get("_source") or {})
+            source.pop(_EMBEDDING_FIELD, None)
+            strict_hits[doc_id] = relevant_by_id.get(doc_id) or {
+                "_id": doc_id,
+                "product": source,
+                "score": 0.0,
+                "bm25_rank": None,
+                "knn_rank": None,
+                "bm25_score": None,
+                "knn_score": None,
+                "rerank_score": None,
+                "explanation": "Khớp từ khóa",
+            }
+
+        if len(strict_hits) >= size:
+            return list(strict_hits.values())
+        related = {
+            doc_id: hit
+            for doc_id, hit in relevant_by_id.items()
+            if (hit.get("product") or {}).get("category") in main_categories
+        }
+        return list({**related, **strict_hits}.values())
 
     def _prune_recent_clicks(self, now: float, cooldown: float) -> None:
         if len(self._recent_clicks) < _CLICK_CACHE_PRUNE_THRESHOLD:
@@ -593,13 +721,17 @@ class ESClient:
                 if filters
                 else {"match_all": {}}
             )
-            sort_spec: list[dict[str, Any]] | None = None
-            if sort_by == "price_asc":
-                sort_spec = [{"price": {"order": "asc", "missing": "_last"}}]
-            elif sort_by == "price_desc":
-                sort_spec = [{"price": {"order": "desc", "missing": "_last"}}]
-            elif sort_by == "relevance" and (price_min is not None or price_max is not None):
-                sort_spec = [{"price": {"order": "asc", "missing": "_last"}}]
+            sort_spec = self._price_sort_spec(sort_by)
+            if sort_by == "relevance" and (price_min is not None or price_max is not None):
+                sort_spec = self._price_sort_spec("price_asc")
+            elif sort_by == "popular" and (click_clauses := self._click_boost_clauses()):
+                es_query = {
+                    "bool": {
+                        "must": [{"match_all": {}}],
+                        "filter": filters,
+                        "should": click_clauses,
+                    }
+                }
 
             search_kwargs: dict[str, Any] = {
                 "index": index_name,
@@ -713,8 +845,18 @@ class ESClient:
         else:
             fused = fused[:size]
 
+        if sort_by != "relevance":
+            fused = self._sorted_text_candidates(
+                index_name=index_name,
+                clean_query=parsed.clean_query,
+                filters=filters,
+                relevant_hits=fused,
+                sort_by=sort_by,
+                size=size,
+            )
+
         results = self._merge_ratings_to_nested_hits(fused)
-        results = self._sort_hybrid_results(results, sort_by)
+        results = self._sort_hybrid_results(results, sort_by)[:size]
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return {
             "query": raw_query,
