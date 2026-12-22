@@ -1,6 +1,6 @@
 /**
  * DeepSuggest Frontend Application
- * Supports Hybrid Search (BM25 + kNN RRF), Compare Mode (Keyword vs Semantic),
+ * Supports Hybrid Search (BM25 + kNN), Compare Mode (Keyword vs Semantic),
  * Brand Faceted Filtering, Sort Selection, Live Autocomplete Suggestions,
  * NLP Query Parser filter chips, interactive price filtering, MMR recommendation
  * explainability, click deduplication, health status, and strict XSS protection.
@@ -14,8 +14,8 @@ const API_URL = (
 ).replace(/\/+$/, '');
 
 const RESULTS_PER_PAGE = 20;
-const DEFAULT_FUSION = 'rrf';
-const DEFAULT_ALPHA = '0.55';
+const DEFAULT_FUSION = 'linear';
+const DEFAULT_ALPHA = '0.35';
 const DEFAULT_RERANK = 'false';
 const CLIENT_ID_STORAGE_KEY = 'deepsuggest_client_id';
 const SUGGEST_DEBOUNCE_MS = 200;
@@ -341,13 +341,13 @@ function createProductCardHTML(rawItem, variant = 'default') {
 
     // Top-right badge (score / similarity)
     let scoreBadgeHTML = '';
-    if (variant === 'hybrid' && score !== null) {
-        const scoreParts = [`RRF: ${score.toFixed(4)}`];
+    if (variant === 'hybrid' && score !== null && score > 0) {
+        const scoreParts = [`Điểm hợp nhất: ${score.toFixed(4)}`];
         if (bm25Score !== null) scoreParts.push(`BM25: ${bm25Score.toFixed(2)}`);
         if (knnScore !== null) scoreParts.push(`kNN: ${knnScore.toFixed(3)}`);
         if (rerankScore !== null) scoreParts.push(`Rerank: ${rerankScore.toFixed(3)}`);
         const tooltip = escapeHtml(scoreParts.join(' | '));
-        scoreBadgeHTML = `<div class="reco-score hybrid-score" title="${tooltip}">RRF ${score.toFixed(3)}</div>`;
+        scoreBadgeHTML = `<div class="reco-score hybrid-score" title="${tooltip}">Điểm ${score.toFixed(3)}</div>`;
     } else if (variant === 'semantic' && score !== null) {
         const pct = Math.min(100, Math.max(0, score * 100));
         scoreBadgeHTML = `<div class="reco-score semantic-score" title="Độ tương đồng ngữ nghĩa: ${pct.toFixed(1)}%">${pct.toFixed(0)}%</div>`;
@@ -876,12 +876,12 @@ function appendPriceParams(params, priceMin, priceMax) {
 }
 
 /**
- * Perform Hybrid Search (BM25 + kNN RRF).
+ * Perform Hybrid Search (BM25 + kNN).
  */
 async function executeHybridSearch(queryText, category, brand, sortBy, priceMin, priceMax, reqId) {
     hideAllResultSections();
     els.hybridResultsSection.style.display = 'block';
-    els.hybridResultsGrid.innerHTML = '<p class="message"><i class="fas fa-spinner fa-spin"></i> Đang tìm kiếm hợp nhất (Hybrid RRF)...</p>';
+    els.hybridResultsGrid.innerHTML = '<p class="message"><i class="fas fa-spinner fa-spin"></i> Đang tìm kiếm hợp nhất (Hybrid)...</p>';
     els.hybridMessage.textContent = '';
     els.hybridMessage.classList.remove('error');
     els.hybridMeta.textContent = '';
@@ -1158,7 +1158,7 @@ function syncSortControlState() {
     els.sortHint.hidden = isHybrid;
     els.sortControl.title = isHybrid
         ? 'Sắp xếp kết quả tìm kiếm Hybrid'
-        : 'Chức năng sắp xếp chỉ áp dụng ở chế độ Tìm kiếm Hợp nhất (Hybrid RRF)';
+        : 'Chức năng sắp xếp chỉ áp dụng ở chế độ Tìm kiếm Hợp nhất (Hybrid)';
 }
 
 // === MODAL DETAILS & RECOMMENDATIONS ===

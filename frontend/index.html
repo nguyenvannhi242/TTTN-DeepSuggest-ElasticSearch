@@ -98,7 +98,7 @@
             <div class="search-toolbar">
                 <div class="mode-switcher" role="group" aria-label="Chế độ tìm kiếm">
                     <button type="button" id="mode-btn-hybrid" class="mode-btn active" data-mode="hybrid" aria-pressed="true">
-                        <i class="fas fa-layer-group"></i> Tìm kiếm Hợp nhất (Hybrid RRF)
+                        <i class="fas fa-layer-group"></i> Tìm kiếm Hợp nhất (Hybrid)
                     </button>
                     <button type="button" id="mode-btn-compare" class="mode-btn" data-mode="compare" aria-pressed="false">
                         <i class="fas fa-columns"></i> So sánh (Keyword vs. Semantic)
@@ -126,7 +126,7 @@
             <!-- Hybrid Unified Results -->
             <section id="hybrid-results-section" aria-live="polite" style="display: none;">
                 <div class="section-header-row">
-                    <h2 id="hybrid-results-title"><i class="fas fa-layer-group"></i> Kết quả tìm kiếm Hợp nhất (Hybrid RRF)</h2>
+                    <h2 id="hybrid-results-title"><i class="fas fa-layer-group"></i> Kết quả tìm kiếm Hợp nhất (Hybrid)</h2>
                     <span id="hybrid-meta" class="section-meta"></span>
                 </div>
                 <div id="hybrid-results-grid" class="product-grid"></div>
@@ -238,8 +238,8 @@
                         <div class="usage-item">
                             <i class="fas fa-layer-group"></i>
                             <div>
-                                <strong>Tìm kiếm Hợp nhất — Hybrid Search (BM25 + kNN RRF):</strong>
-                                <p>Chế độ mặc định kết hợp xếp hạng từ khóa (BM25) và ngữ nghĩa vector (kNN) bằng thuật toán <em>Reciprocal Rank Fusion (RRF)</em>, kèm nhãn giải thích thứ hạng của từng nguồn (ví dụ: <code>Khớp từ khóa (#1) + Ngữ nghĩa (#2)</code>).</p>
+                                <strong>Tìm kiếm Hợp nhất — Hybrid Search (BM25 + kNN):</strong>
+                                <p>Chế độ mặc định kết hợp xếp hạng từ khóa (BM25) và ngữ nghĩa vector (kNN) bằng <em>Weighted Linear Fusion</em> (65% BM25, 35% kNN), kèm nhãn giải thích thứ hạng của từng nguồn (ví dụ: <code>Khớp từ khóa (#1) + Ngữ nghĩa (#2)</code>).</p>
                             </div>
                         </div>
 
@@ -255,7 +255,7 @@
                             <i class="fas fa-columns"></i>
                             <div>
                                 <strong>Chế độ So sánh (Keyword vs. Semantic):</strong>
-                                <p>Chuyển sang tab <em>So sánh</em> để quan sát song song kết quả BM25 truyền thống và kNN vector ngữ nghĩa trên cùng một truy vấn, giúp kiểm chứng hiệu quả của Hybrid RRF.</p>
+                                <p>Chuyển sang tab <em>So sánh</em> để quan sát song song kết quả BM25 truyền thống và kNN vector ngữ nghĩa trên cùng một truy vấn, giúp kiểm chứng hiệu quả của Hybrid.</p>
                             </div>
                         </div>
 
@@ -281,7 +281,7 @@
                                 <li><strong>Elasticsearch 8.x:</strong> Lưu trữ, BM25 full-text &amp; kNN HNSW vector search với pre-filtering.</li>
                                 <li><strong>Vietnamese Query Parser:</strong> Trích xuất tự động ràng buộc giá và từ khóa sạch từ truy vấn tiếng Việt.</li>
                                 <li><strong>Word Segmentation &amp; Embedding:</strong> Tách từ tiếng Việt trước khi mã hóa bằng mô hình <code>bkai-foundation-models/vietnamese-bi-encoder</code>.</li>
-                                <li><strong>Hybrid RRF &amp; MMR:</strong> Hợp nhất xếp hạng BM25 + kNN (tùy chọn reranker) và đa dạng hóa gợi ý.</li>
+                                <li><strong>Hybrid &amp; MMR:</strong> Hợp nhất xếp hạng BM25 + kNN (tùy chọn reranker) và đa dạng hóa gợi ý.</li>
                             </ul>
                         </div>
                         <div>
@@ -332,7 +332,7 @@
                             <i class="fas fa-arrow-right"></i>
                             <div class="flow-step">ES Pre-filter<br><small>BM25 + kNN Vector</small></div>
                             <i class="fas fa-arrow-right"></i>
-                            <div class="flow-step">RRF Fusion<br><small>(+ tùy chọn Rerank)</small></div>
+                            <div class="flow-step">Linear Fusion<br><small>(+ tùy chọn Rerank)</small></div>
                             <i class="fas fa-arrow-right"></i>
                             <div class="flow-step">Kết quả &amp; MMR<br><small>Giải thích trực quan</small></div>
                         </div>
