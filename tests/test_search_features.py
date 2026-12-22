@@ -294,8 +294,9 @@ def test_hybrid_search_brand_filter_and_all_sort_modes(
         "p-mid",
     ]
     # Verify brand term filter was passed to both BM25 and kNN calls
-    bm25_call = fake_es.search_calls[0]
-    knn_call = fake_es.search_calls[1]
+    # (they follow the unfiltered calls that detect which categories the query is about)
+    bm25_call = next(c for c in fake_es.search_calls if "filter" in c.get("query", {}).get("bool", {}))
+    knn_call = next(c for c in fake_es.search_calls if "filter" in c.get("knn", {}))
     assert {"term": {"brand": "Asus"}} in bm25_call["query"]["bool"]["filter"]
     assert {"term": {"brand": "Asus"}} in knn_call["knn"]["filter"]["bool"]["filter"]
 

@@ -145,7 +145,10 @@ def test_api_facets_and_hybrid_spec_filters(
             }
         }
         if "body" in kwargs and "aggs" in kwargs["body"]
-        else {"hits": {"total": {"value": 0}, "hits": []}, "aggregations": {}}
+        else {
+            "hits": {"total": {"value": 1}, "hits": [{"_id": "p1", "_score": 1.0, "_source": {}}]},
+            "aggregations": {},
+        }
     )
 
     facets_resp = test_client.get("/facets", params={"category": "Laptop"})
@@ -162,8 +165,8 @@ def test_api_facets_and_hybrid_spec_filters(
         params={"query": "laptop", "ram_gb": 16, "storage_gb": 512, "min_screen_inch": 14},
     )
     assert hyb_resp.status_code == 200
-    bm25_call = fake_es.search_calls[0]
-    knn_call = fake_es.search_calls[1]
+    bm25_call = next(c for c in fake_es.search_calls if "filter" in c.get("query", {}).get("bool", {}))
+    knn_call = next(c for c in fake_es.search_calls if "filter" in c.get("knn", {}))
     assert {"term": {"ram_gb": 16}} in bm25_call["query"]["bool"]["filter"]
     assert {"term": {"storage_gb": 512}} in bm25_call["query"]["bool"]["filter"]
     assert {"range": {"screen_inch": {"gte": 14.0}}} in bm25_call["query"]["bool"]["filter"]

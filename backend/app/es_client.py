@@ -35,6 +35,7 @@ _MAX_CLICKED_PRODUCTS = 1000
 # Large enough for one click to outrank any BM25 score, which then only breaks ties.
 _CLICK_BOOST = 1000.0
 _MAIN_CATEGORY_MIN_SHARE = 0.2
+_INTENT_SAMPLE_SIZE = 10
 
 
 class ESClient:
@@ -276,6 +277,16 @@ class ESClient:
             for count, ids in ids_by_count.items()
         ]
 
+    @staticmethod
+    def _main_categories(hits: list[dict[str, Any]]) -> set[str | None]:
+        """Return the categories holding a significant share of ``hits``."""
+        counts = Counter((hit.get("product") or {}).get("category") for hit in hits)
+        return {
+            category
+            for category, count in counts.items()
+            if count >= _MAIN_CATEGORY_MIN_SHARE * len(hits)
+        }
+
     def _sorted_text_candidates(
         self,
         index_name: str,
@@ -293,12 +304,7 @@ class ESClient:
         "laptop" does not list laptop RAM first. When too few products match strictly, they
         are combined with the relevance hits instead.
         """
-        counts = Counter((hit.get("product") or {}).get("category") for hit in relevant_hits)
-        main_categories = {
-            category
-            for category, count in counts.items()
-            if count >= _MAIN_CATEGORY_MIN_SHARE * len(relevant_hits)
-        }
+        main_categories = self._main_categories(relevant_hits)
         category_names = sorted(category for category in main_categories if category)
         strict_filters = list(filters)
         if category_names:
@@ -672,6 +678,36 @@ class ESClient:
             logger.error("Semantic search failed for query '%s': %s", query_text, exc)
             return []
 
+    def _fuse(
+        self,
+        bm25_hits: list[dict[str, Any]],
+        knn_hits: list[dict[str, Any]],
+        fusion: str,
+        alpha: float | None,
+        top_k: int,
+    ) -> list[dict[str, Any]]:
+        """Fuse BM25 and kNN hits; ``alpha`` is the kNN weight and overrides the settings."""
+        bm25_weight = self.settings.hybrid_bm25_weight
+        knn_weight = self.settings.hybrid_knn_weight
+        if fusion == "linear":
+            if alpha is None:
+                total = bm25_weight + knn_weight
+                alpha = knn_weight / total if total > 0 else 0.55
+            return weighted_linear_fusion(
+                bm25_hits=bm25_hits, knn_hits=knn_hits, alpha=float(alpha), top_k=top_k
+            )
+        if alpha is not None:
+            knn_weight = max(0.0, min(1.0, float(alpha)))
+            bm25_weight = 1.0 - knn_weight
+        return reciprocal_rank_fusion(
+            bm25_hits=bm25_hits,
+            knn_hits=knn_hits,
+            rrf_k=self.settings.hybrid_rrf_k,
+            bm25_weight=bm25_weight,
+            knn_weight=knn_weight,
+            top_k=top_k,
+        )
+
     def hybrid_search(
         self,
         index_name: str,
@@ -781,62 +817,60 @@ class ESClient:
         candidate_k = max(size * 3, 40)
         num_candidates = max(100, size * 5)
 
-        bm25_hits = self._bm25_candidates(
-            index_name=index_name,
-            clean_query=parsed.clean_query,
-            filters=filters,
-            size=candidate_k,
-        )
+        fusion_method = "linear" if fusion == "linear" else "rrf"
 
-        knn_hits: list[dict[str, Any]] = []
+        query_vector: list[float] | None = None
         if self.has_embedding_model:
             try:
                 query_vector = self._encode_query(parsed.clean_query)
-                knn_hits = self._knn_candidates(
+            except Exception as exc:
+                logger.warning("Query encoding failed; continuing with BM25 only: %s", exc)
+
+        def retrieve_bm25(active_filters: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return self._bm25_candidates(
+                index_name=index_name,
+                clean_query=parsed.clean_query,
+                filters=active_filters,
+                size=candidate_k,
+            )
+
+        def retrieve_knn(active_filters: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            if query_vector is None:
+                return []
+            try:
+                return self._knn_candidates(
                     index_name=index_name,
                     query_vector=query_vector,
-                    filters=filters,
+                    filters=active_filters,
                     k=candidate_k,
                     num_candidates=num_candidates,
                     include_embedding=False,
                 )
             except Exception as exc:
                 logger.warning("kNN retrieval failed; continuing with BM25 results only: %s", exc)
-                knn_hits = []
+                return []
 
-        fusion_top_k = candidate_k if should_rerank else size
-        if fusion == "linear":
-            if alpha is not None:
-                use_alpha = float(alpha)
-            else:
-                total_w = self.settings.hybrid_bm25_weight + self.settings.hybrid_knn_weight
-                use_alpha = (
-                    self.settings.hybrid_knn_weight / total_w if total_w > 0 else 0.55
-                )
-            fused = weighted_linear_fusion(
-                bm25_hits=bm25_hits,
-                knn_hits=knn_hits,
-                alpha=use_alpha,
-                top_k=fusion_top_k,
-            )
-            fusion_method = "linear"
+        # kNN always returns its nearest neighbours, however unrelated, and its scores do not
+        # separate nonsense from real queries. So text must match something in the catalog, and
+        # filters may narrow the categories the query is about but never swap in other ones.
+        unfiltered_bm25 = retrieve_bm25([])
+        if not unfiltered_bm25:
+            fused: list[dict[str, Any]] = []
         else:
-            if alpha is not None:
-                clamped = max(0.0, min(1.0, float(alpha)))
-                bm25_w = 1.0 - clamped
-                knn_w = clamped
-            else:
-                bm25_w = self.settings.hybrid_bm25_weight
-                knn_w = self.settings.hybrid_knn_weight
-            fused = reciprocal_rank_fusion(
-                bm25_hits=bm25_hits,
-                knn_hits=knn_hits,
-                rrf_k=self.settings.hybrid_rrf_k,
-                bm25_weight=bm25_w,
-                knn_weight=knn_w,
-                top_k=fusion_top_k,
+            if filters and not (category_filter or "").strip():
+                intent_hits = self._fuse(
+                    unfiltered_bm25, retrieve_knn([]), fusion, alpha, _INTENT_SAMPLE_SIZE
+                )
+                categories = sorted(c for c in self._main_categories(intent_hits) if c)
+                if categories:
+                    filters.append({"terms": {"category": categories}})
+            fused = self._fuse(
+                retrieve_bm25(filters) if filters else unfiltered_bm25,
+                retrieve_knn(filters),
+                fusion,
+                alpha,
+                candidate_k if should_rerank else size,
             )
-            fusion_method = "rrf"
 
         reranked = False
         if should_rerank and fused:
@@ -845,7 +879,7 @@ class ESClient:
         else:
             fused = fused[:size]
 
-        if sort_by != "relevance":
+        if fused and sort_by != "relevance":
             fused = self._sorted_text_candidates(
                 index_name=index_name,
                 clean_query=parsed.clean_query,

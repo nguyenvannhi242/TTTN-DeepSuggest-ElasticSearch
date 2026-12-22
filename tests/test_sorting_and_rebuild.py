@@ -112,6 +112,56 @@ def test_popular_sort_boosts_clicked_products_in_elasticsearch(
     assert boosts == {("x", "y"): 3000.0, ("z",): 1000.0}
 
 
+@pytest.mark.parametrize("sort_by", ["relevance", "price_asc", "popular"])
+@pytest.mark.parametrize("category", [None, "Laptop"])
+def test_query_matching_no_catalog_text_returns_nothing(
+    es_client: ESClient, fake_es: FakeElasticsearchClient, sort_by: str, category: str | None
+) -> None:
+    """kNN neighbours alone must not turn a nonsense query into results."""
+    fake_es.search_handler = lambda **kwargs: _response(
+        [_hit("neighbour", 100_000)] if "knn" in kwargs else []
+    )
+    res = es_client.hybrid_search(
+        "products", "zzzxqw", category_filter=category, sort_by=sort_by, size=5
+    )
+    assert res["results"] == []
+    assert res["total"] == 0
+
+
+def _category_filters(call: dict[str, Any]) -> list[str] | None:
+    clauses = (call.get("query") or call["knn"]["filter"])["bool"].get("filter", [])
+    return next((c["terms"]["category"] for c in clauses if "terms" in c), None)
+
+
+def test_price_filter_does_not_swap_in_other_categories(
+    es_client: ESClient, fake_es: FakeElasticsearchClient
+) -> None:
+    """"laptop dưới 5 triệu" is empty rather than chargers when no laptop is that cheap."""
+    catalog = [_hit(f"lap{i}", 15_000_000) for i in range(5)]
+    catalog.append(_hit("charger", 100_000, category="Adapter sạc"))
+
+    def handler(**kwargs: Any) -> dict[str, Any]:
+        if kwargs.get("index") == es_client.log_index:
+            return {"aggregations": {}}
+        if '"range"' not in json.dumps(kwargs):
+            return _response(catalog[:5])
+        allowed = _category_filters(kwargs)
+        return _response([catalog[5]] if allowed is None or "Adapter sạc" in allowed else [])
+
+    fake_es.search_handler = handler
+    res = es_client.hybrid_search("products", "laptop dưới 5 triệu", size=5)
+    assert res["results"] == []
+    assert res["parsed_filters"]["price_max"] == 5_000_000
+
+
+def test_explicit_category_filter_is_not_overridden_by_detected_categories(
+    es_client: ESClient, fake_es: FakeElasticsearchClient
+) -> None:
+    fake_es.search_handler = lambda **_kwargs: _response([_hit("a", 1_000_000)])
+    es_client.hybrid_search("products", "laptop", category_filter="RAM", size=5)
+    assert '{"terms": {"category"' not in json.dumps(fake_es.search_calls)
+
+
 def test_frontend_fusion_defaults_match_tuned_backend_weights() -> None:
     script = (REPO_ROOT / "frontend" / "app.js").read_text(encoding="utf-8")
     defaults = dict(re.findall(r"const DEFAULT_(FUSION|ALPHA) = '([^']+)'", script))
